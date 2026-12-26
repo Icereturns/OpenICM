@@ -1,0 +1,128 @@
+# OpenICM — Open-Source Inverter & Battery Controller
+
+**OpenICM** is a 100% free, open-source (MIT) clean-room replacement for legacy Centurion Solar ICM, built for **Raspberry Pi** and **Linux** with a modern touch-friendly web interface. No license keys, no expiration dates, and no cloud dependency.
+
+*Directed by **Russ Edusei** · Authored by **Gemini** · MIT License*
+
+---
+
+## 1. Upgrading / Migrating from Legacy ICM (Raspberry Pi)
+
+If you already have a Raspberry Pi running legacy **Centurion Solar ICM**, follow these steps. Your original `~/ICM` folder and `ICMSolar.db` are **never modified or deleted**, and you can switch back at any time using **Emergency Revert**.
+
+### Step 1: Copy & Unzip OpenICM on Your Raspberry Pi
+Open a terminal on your Raspberry Pi (or SSH into it) and run:
+```bash
+mkdir -p ~/OpenICM
+unzip OpenICM-v1.4.0-Release.zip -d ~/OpenICM
+cd ~/OpenICM
+chmod +x scripts/*.sh
+```
+
+### Step 2: Run the One-Click Installer
+```bash
+bash scripts/install_pi.sh
+```
+This automatically:
+- Creates a self-contained Python virtual environment (`~/OpenICM/.venv`)
+- Grants USB serial/HID permissions (`dialout` / `plugdev`)
+- Installs the `openicm.service` background daemon and the `openicm-watchdog.service` auto-restart watchdog
+- Starts OpenICM on port **8080**
+
+### Step 3: Migrate from Legacy ICM in the Web Interface
+1. Open a browser on your PC, phone, tablet, or Pi and go to:
+   ```
+   http://<your-pi-ip>:8080
+   ```
+2. Go to **Settings & Import** → **Raspberry Pi One-Click Switchover & Emergency Revert**.
+3. Click **Migrate Pi Startup: ICM → OpenICM**. This safely:
+   - Stops legacy ICM and its `RunICM` auto-restart watchdog
+   - Backs up `/etc/xdg/autostart/ICM.desktop` (and any user autostart entries) into `~/OpenICM/data/icm_autostart_backup/`
+   - Imports your `ICMSolar.db` history and expands your 24-hour `GridTimes.ini` / `ACChargeSettings.ini` into 48 half-hour slots (read-only)
+   - Enables OpenICM to start automatically on boot
+4. Under **Configured Inverters**, click **Scan & Auto-Bind Serial #** to lock each inverter to its hardware serial number (so Raspberry Pi USB re-numbering never scrambles Inverter 1, 2, 3…) and auto-detect your inverter model.
+
+> **Emergency Revert:** If you ever want to switch back to legacy ICM, click **Emergency Revert to Legacy ICM** in **Settings & Import** (or run `bash ~/OpenICM/scripts/revert_to_icm.sh`). It stops OpenICM, disables its services, and restores your backed-up legacy ICM startup files cleanly.
+
+---
+
+## 2. Fresh Installation on Raspberry Pi OS or Regular Linux
+
+If you are installing OpenICM on a **fresh Raspberry Pi** (Pi 3, Pi 4, Pi 5, Pi Zero 2 W) or any **regular Linux PC / Mini-PC / VM** (Debian, Ubuntu, Linux Mint, Armbian, etc.):
+
+### Prerequisites
+- Python **3.8 or newer** (`python3`, `python3-venv`, `python3-pip`)
+- `unzip`
+- USB-to-Serial or USB-HID cables connected to your inverter(s) (and optional RS485/UART/VE.Direct adapters for BMS packs)
+
+Install prerequisites on Debian / Ubuntu / Raspberry Pi OS:
+```bash
+sudo apt update
+sudo apt install -y python3 python3-venv python3-pip unzip
+```
+
+### Option A: Automated Install (Raspberry Pi OS & Debian/Ubuntu with systemd)
+```bash
+mkdir -p ~/OpenICM
+unzip OpenICM-v1.4.0-Release.zip -d ~/OpenICM
+cd ~/OpenICM
+chmod +x scripts/*.sh
+bash scripts/install_pi.sh
+```
+OpenICM will start automatically and run on every boot at `http://<device-ip>:8080`.
+
+### Option B: Manual Install (Any Linux Distribution)
+```bash
+mkdir -p ~/OpenICM
+unzip OpenICM-v1.4.0-Release.zip -d ~/OpenICM
+cd ~/OpenICM
+
+# 1. Create virtual environment & install dependencies
+python3 -m venv .venv
+source .venv/bin/activate
+pip install --upgrade pip
+pip install -r requirements.txt
+
+# 2. Grant USB serial port access (log out & back in once after this)
+sudo usermod -aG dialout,plugdev "$USER"
+
+# 3. Run OpenICM
+uvicorn openicm.main:app --host 0.0.0.0 --port 8080
+```
+
+### First-Time Setup in the Web Browser
+1. Open `http://<device-ip>:8080` in any browser.
+2. Go to **Settings & Import**:
+   - Click **Scan & Auto-Bind Serial #** (auto-detects your inverter protocol, probable model, and pins each unit by hardware serial number), **or** click any **Protocol Family** button (**PI30MAX**, **PI30**, **PI18**, **PI17**, **PI16**) to pick your exact inverter from the searchable model catalog.
+   - Set your **Timezone** (automatic DST / BST ↔ GMT switching).
+   - *(Optional)* Add **1–16+ BMS packs** (Daly, JK BMS, Pylontech, Seplos/Pace, Victron VE.Direct), or use the built-in **Amber Capacity Used (Ah)** Coulomb counter on the **Battery & BMS** tab.
+   - *(Optional)* Configure **Octopus Energy (UK)** or **Open Generic JSON API (Worldwide)** on the **Schedule & Tariffs** tab.
+   - *(Optional)* Create **User Accounts** (**Administrator**, **Regular User**, **Viewer**) for wall-mounted house tablets or family access.
+
+---
+
+## 3. Updating OpenICM Later (In-App Self-Updater)
+
+When a new OpenICM `.zip` release comes out, you don't need to reinstall:
+1. Open **Settings & Import** → **Software Update**.
+2. Select the new `.zip` under **Option 2: Direct .zip Upload** and click **Upload & Apply .zip Update**.
+3. OpenICM automatically backs up the previous code, preserves your `data/` database and settings, and restarts cleanly.
+
+---
+
+## 4. Supported Hardware
+
+- **Inverter Protocol Families:**
+  - **PI30MAX:** Voltronic Axpert Ultra 11kW, MAX II / MAX E Duplex & Twin (8kW–11kW), MKS2-11000, MAX 7.2kW–10.2kW, MKS IV, VM IV Twin, MPP Solar PIP-MAX / LV6548, EG4 6500EX, Kodak OG-MAX, EASun MAX
+  - **PI30:** Voltronic Axpert King / King II, MKS / MKS II / MKS III, VM II / VM III, KS, MPP Solar PIP-MS / MK / GK, Kodak OG, Mecer SOL-I-AX, EASun ISolar, PowMr, Vevor, Must
+  - **PI18:** InfiniSolar V / V II / V IV, MPP Solar MPI Hybrid / LVX6048, EASun iGrid SV, FSP PowerManager Hybrid
+  - **PI17:** InfiniSolar 10kW / 15kW 3-Phase, InfiniSolar E / Super / Plus, MPP Solar MPI 10K/15K
+  - **PI16:** InfiniSolar 3kW Plus / 10kW Classic, Voltronic Sunny Classic Hybrid
+- **BMS Protocols:** Daly BMS, JK BMS, Pylontech, Seplos / Pace / Narada / Shoto, Victron BMV / SmartShunt (VE.Direct)
+- **Integrations:** Octopus Energy API (UK), Generic JSON Tariff API (Worldwide), MQTT (with Home Assistant Auto-Discovery & legacy ICM topic compatibility), EmonCMS
+
+---
+
+## License
+
+MIT License — see [LICENSE](LICENSE). Free to use, modify, and share with the solar community.
