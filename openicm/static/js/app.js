@@ -6,6 +6,7 @@ let bmsCellChart = null;
 let tariffChart = null;
 let historyChart = null;
 let dayHourlyChart = null;
+let tempHistoryChart = null;
 let scheduleSlots = [];
 let cachedTariffRates = [];
 let cachedPresets = {};
@@ -15,6 +16,16 @@ let currentHistoryDays = 30;
 let currentHistoryRange = { start: '', end: '' };
 let currentHistoryItems = [];
 let currentHistoryChartType = localStorage.getItem('openicm_hist_chart') || 'bar';
+let currentHistoryMetric = 'energy';
+let currentDayMetric = 'power';
+let tempToggles = { inv: true, pi: true, batt: true };
+let tempInvMode = 'avg';
+let selectedAutoMode = 'scheduled';
+let _historyLoadSeq = 0;
+let _battMetaPrimary = 'Idle';
+let _battMetaSecondary = '';
+let _battMetaShowAlt = false;
+let _battMetaFadeTimer = null;
 let trendHours = Math.max(1, Math.min(24, parseInt(localStorage.getItem('openicm_trend_hours') || '24', 10) || 24));
 let livePanOffsetHrs = 0; // 0 = pinned to latest; >0 = hours back from latest end
 let cachedLiveTrends = [];
@@ -43,10 +54,11 @@ const MOON_SVG = '<svg class="ui-ico" viewBox="0 0 24 24" fill="none" aria-hidde
 const SUN_SVG = '<svg class="ui-ico" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="4.5" fill="#fbbf24" stroke="#d97706" stroke-width="1.8"/><g stroke="#f59e0b" stroke-width="2" stroke-linecap="round"><line x1="12" y1="2.5" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="21.5"/><line x1="2.5" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="21.5" y2="12"/><line x1="5.3" y1="5.3" x2="7.1" y2="7.1"/><line x1="16.9" y1="16.9" x2="18.7" y2="18.7"/><line x1="18.7" y1="5.3" x2="16.9" y2="7.1"/><line x1="7.1" y1="16.9" x2="5.3" y2="18.7"/></g></svg> Light';
 const BOLT_SVG = '<svg class="slot-bolt" viewBox="0 0 24 24" fill="none" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" fill="#f59e0b" stroke="#b45309" stroke-width="1.6" stroke-linejoin="round"/></svg>';
 
+let _reducedMotion = false;
 function applyChartAnimationPref(reduced) {
-  if (window.Chart) {
-    Chart.defaults.animation = reduced ? false : { duration: 350 };
-  }
+  _reducedMotion = !!reduced;
+  // Never overwrite Chart.defaults.animation directly (breaks Chart.js 4 internal descriptors);
+  // per-chart animation config with explicit types is applied safely inside createChartSafe().
 }
 
 function toggleReducedMotion(checked) {
@@ -72,14 +84,53 @@ function getChartTheme() {
   };
 }
 
+function createChartSafe(canvasId, config) {
+  const canvas = $(canvasId);
+  if (!canvas) return null;
+  const existing = (window.Chart && typeof Chart.getChart === 'function') ? Chart.getChart(canvas) : null;
+  if (existing) {
+    try {
+      if (window.Chart && Chart.animator) Chart.animator.stop(existing);
+      existing.destroy();
+    } catch (_) {}
+  }
+  canvas.style.width = '';
+  canvas.style.height = '';
+  config.options = config.options || {};
+  // Explicitly specify animation types ('color'/'number') so Chart.js 4 NEVER falls back to
+  // Ds[typeof null] === undefined ("this._fn is not a function") when datasets contain gaps/nulls!
+  if (_reducedMotion) {
+    config.options.animation = false;
+    config.options.animations = false;
+  } else {
+    config.options.animation = { duration: 260, easing: 'easeOutQuart' };
+    config.options.animations = {
+      colors: { type: 'color', duration: 200 },
+      x: { type: 'number', duration: 260 },
+      y: { type: 'number', duration: 260 },
+    };
+  }
+  const ctx = canvas.getContext('2d');
+  return new Chart(ctx, config);
+}
+
 function applyTheme(dark) {
   document.body.classList.toggle('theme-dark', dark);
   $('themeToggleBtn').innerHTML = dark ? SUN_SVG : MOON_SVG;
   localStorage.setItem('openicm_theme', dark ? 'dark' : 'light');
-  if (activeTab === 'dashboard' && liveChart) { liveChart.destroy(); liveChart = null; loadLiveTrends(); }
-  if (activeTab === 'bms' && bmsCellChart && latestBms) renderBmsPanel(latestBms);
-  if (activeTab === 'schedule' && tariffChart) loadTariffRates();
-  if (activeTab === 'history' && historyChart) loadHistory(currentHistoryPeriod, currentHistoryDays);
+  // Re-render visible charts cleanly in-place (never destroy without rebuilding!)
+  requestAnimationFrame(() => {
+    if (activeTab === 'dashboard' && cachedLiveTrends.length) renderLiveTrendChart();
+    if (activeTab === 'bms' && latestBms) renderBmsPanel(latestBms);
+    if (activeTab === 'schedule' && cachedTariffRates.length) loadTariffRates();
+    if (activeTab === 'history') {
+      if (currentHistoryItems.length) {
+        renderHistoryChart();
+        renderTempHistoryChart();
+      }
+      if (cachedDayDetail) renderDayDetailChart();
+    }
+  });
 }
 
 function toggleTheme() {
@@ -262,7 +313,35 @@ function renderStatus(data) {
   }
   const battSign = tel.total_battery_w > 0 ? '+' : '';
   const battState = tel.total_battery_w > 40 ? 'Charging' : tel.total_battery_w < -40 ? 'Discharging' : 'Idle';
-  $('kpiBattMeta').textContent = battState;
+
+  // Breathing Battery Status Indicator:
+  // Alternates "Discharging" <-> "XXX Ah remaining" and "Charging" <-> "XXX Ah to go"
+  // ONLY when backed by calculated/learned Ah (Amber, calibrated) or live RS485 BMS (Green).
+  let altText = '';
+  const socInfo = data.soc_method || {};
+  const bmsBank = data.bms || latestBms;
+  let remAh = null;
+  let capAh = null;
+  if (socInfo.mode === 'rs485' && bmsBank && bmsBank.connected_count > 0 && Number(bmsBank.total_capacity_ah || 0) > 0) {
+    remAh = Number(bmsBank.total_remaining_ah || 0);
+    capAh = Number(bmsBank.total_capacity_ah || 0);
+  } else if (socInfo.mode === 'coulomb' && !socInfo.waiting_for_cycle && Number(socInfo.effective_capacity_ah || 0) > 0) {
+    remAh = Number(socInfo.remaining_ah || 0);
+    capAh = Number(socInfo.effective_capacity_ah || 0);
+  }
+  if (remAh !== null && capAh !== null) {
+    if (battState === 'Discharging') {
+      altText = `${Math.max(0, Math.round(remAh))} Ah remaining`;
+    } else if (battState === 'Charging') {
+      altText = `${Math.max(0, Math.round(capAh - remAh))} Ah to go`;
+    }
+  }
+  _battMetaPrimary = battState;
+  _battMetaSecondary = altText;
+  const metaEl = $('kpiBattMeta');
+  if (metaEl && !metaEl.classList.contains('meta-fade-out')) {
+    metaEl.textContent = (_battMetaShowAlt && _battMetaSecondary) ? _battMetaSecondary : _battMetaPrimary;
+  }
   $('kpiBattV').textContent = `${tel.battery_voltage.toFixed(1)} V`;
   $('kpiBattA').textContent = `${tel.battery_amps > 0 ? '+' : ''}${tel.battery_amps.toFixed(1)} A`;
   $('kpiBattW').textContent = `${battSign}${Math.round(tel.total_battery_w)} W`;
@@ -869,8 +948,7 @@ function renderLiveTrendChart() {
 
   const canvas = $('liveTrendChart');
   if (!canvas) return;
-  const ctx = canvas.getContext('2d');
-  liveChart = new Chart(ctx, {
+  liveChart = createChartSafe('liveTrendChart', {
     type: 'line',
     data: {
       labels,
@@ -922,8 +1000,8 @@ async function loadLiveTrends() {
 
 // ---------- 48-Slot Schedule & Tariff Auto-Import Indicators ----------
 function computeTariffImportSlots() {
-  const autoOn = $('autoEnabled') ? $('autoEnabled').checked : true;
-  const dynOn = $('autoUseDynamic') ? $('autoUseDynamic').checked : false;
+  const autoOn = selectedAutoMode !== 'off';
+  const dynOn = selectedAutoMode === 'dynamic' || selectedAutoMode === 'dynamic_fallback';
   if (!autoOn || !dynOn || !cachedTariffRates.length) {
     return { slotSet: new Set(), plannedCount: 0 };
   }
@@ -978,7 +1056,7 @@ function renderSlotGrid() {
 
   const plannedPill = $('plannedGridHoursPill');
   if (plannedPill) {
-    const dynOn = $('autoUseDynamic') && $('autoUseDynamic').checked && cachedTariffRates.length > 0;
+    const dynOn = (selectedAutoMode === 'dynamic' || selectedAutoMode === 'dynamic_fallback') && cachedTariffRates.length > 0;
     plannedPill.classList.toggle('hidden', !dynOn);
     if (dynOn) {
       plannedPill.textContent = `Planned Grid: ${(plannedCount * 0.5).toFixed(1)} hrs (${plannedCount} slots)`;
@@ -1056,9 +1134,7 @@ async function loadTariffRates() {
       ? `${rates.length} half-hour slots loaded (local time) · Last refresh: ${res.last_refresh || 'Cached'}`
       : 'No tariff rates cached yet. Click "Fetch Live Rates" or configure a provider below.';
 
-    const ctx = $('tariffChart').getContext('2d');
-    if (tariffChart) tariffChart.destroy();
-    tariffChart = new Chart(ctx, {
+    tariffChart = createChartSafe('tariffChart', {
       type: 'bar',
       data: {
         labels: rates.map(r => formatLocalHHMM(r.valid_from)),
@@ -1088,12 +1164,40 @@ async function loadTariffRates() {
   } catch (e) { console.error(e); }
 }
 
-function toggleDynamicTariffFields() {
-  const on = $('autoUseDynamic') ? $('autoUseDynamic').checked : false;
+function selectAutomationMode(mode) {
+  selectedAutoMode = mode || 'scheduled';
+  const map = {
+    off: ['autoModeOptOff', 'autoModeOff'],
+    scheduled: ['autoModeOptScheduled', 'autoModeScheduled'],
+    dynamic: ['autoModeOptDynamic', 'autoModeDynamic'],
+    dynamic_fallback: ['autoModeOptDynamicFallback', 'autoModeDynamicFallback'],
+  };
+  Object.entries(map).forEach(([k, [optId, radioId]]) => {
+    const active = k === selectedAutoMode;
+    if ($(optId)) $(optId).classList.toggle('active', active);
+    if ($(radioId)) $(radioId).checked = active;
+  });
+
+  // Grey out 48-slot schedule when OFF or pure Dynamic Tariff (no fallback)
+  const useSched = selectedAutoMode === 'scheduled' || selectedAutoMode === 'dynamic_fallback';
+  const schedCard = $('schedule48Card');
+  if (schedCard) {
+    schedCard.classList.toggle('fields-disabled', !useSched);
+    schedCard.querySelectorAll('button').forEach(b => { b.disabled = !useSched; });
+  }
+
+  // Grey out Dynamic Tariff rule inputs when OFF or pure Scheduled
+  const useDyn = selectedAutoMode === 'dynamic' || selectedAutoMode === 'dynamic_fallback';
   const grp = $('dynamicTariffRulesGroup');
-  if (!grp) return;
-  grp.classList.toggle('fields-disabled', !on);
-  grp.querySelectorAll('input, select').forEach(el => { el.disabled = !on; });
+  if (grp) {
+    grp.classList.toggle('fields-disabled', !useDyn);
+    grp.querySelectorAll('input, select').forEach(el => { el.disabled = !useDyn; });
+  }
+  renderSlotGrid();
+}
+
+function toggleDynamicTariffFields() {
+  selectAutomationMode(selectedAutoMode);
 }
 
 function toggleTariffProviderFields() {
@@ -1185,10 +1289,13 @@ async function refreshTariffsNow() {
 }
 
 async function saveAutomationSettings() {
+  const enabled = selectedAutoMode !== 'off';
+  const useDyn = selectedAutoMode === 'dynamic' || selectedAutoMode === 'dynamic_fallback';
+  const fallback = selectedAutoMode === 'dynamic_fallback';
   const auto = {
-    enabled: $('autoEnabled').checked,
-    use_dynamic_tariff: $('autoUseDynamic').checked,
-    fallback_to_schedule: $('autoFallback').checked,
+    enabled,
+    use_dynamic_tariff: useDyn,
+    fallback_to_schedule: fallback,
     tariff_price_threshold_pence: parseFloat($('autoCheapThresh').value) || 12.0,
     tariff_cheap_charge_amps: parseInt($('autoCheapAmps').value, 10) || 60,
     tariff_plunge_threshold_pence: parseFloat($('autoPlungeThresh').value) || 0.0,
@@ -1230,11 +1337,207 @@ function onHistoryChartTypeChange(val) {
   currentHistoryChartType = val || 'bar';
   localStorage.setItem('openicm_hist_chart', currentHistoryChartType);
   renderHistoryChart();
+  renderTempHistoryChart();
   if (cachedDayDetail) {
     renderDayDetailChart();
   } else if ($('dayPicker') && $('dayPicker').value) {
     loadDayDetail($('dayPicker').value);
   }
+}
+
+function selectHistoryMetric(metric) {
+  currentHistoryMetric = metric || 'energy';
+  document.querySelectorAll('#histMetricBar [data-metric]').forEach(b => {
+    const active = b.dataset.metric === currentHistoryMetric;
+    b.classList.toggle('btn-primary', active);
+    b.classList.toggle('btn-secondary', !active);
+  });
+  document.querySelectorAll('.kpi-mini-btn[data-hmetric]').forEach(b => {
+    b.classList.toggle('active', b.dataset.hmetric === currentHistoryMetric);
+  });
+  renderHistoryChart();
+}
+
+function selectDayMetric(metric) {
+  currentDayMetric = metric || 'power';
+  document.querySelectorAll('#dayMetricBar [data-dmetric]').forEach(b => {
+    const active = b.dataset.dmetric === currentDayMetric;
+    b.classList.toggle('btn-primary', active);
+    b.classList.toggle('btn-secondary', !active);
+  });
+  renderDayDetailChart();
+}
+
+function toggleTempSeries(key) {
+  tempToggles[key] = !tempToggles[key];
+  const map = { inv: 'tempToggleInv', pi: 'tempTogglePi', batt: 'tempToggleBatt' };
+  Object.entries(map).forEach(([k, id]) => {
+    const btn = $(id);
+    if (!btn) return;
+    btn.classList.toggle('btn-primary', !!tempToggles[k]);
+    btn.classList.toggle('btn-secondary', !tempToggles[k]);
+  });
+  renderTempHistoryChart();
+}
+
+function onTempInvModeChange(val) {
+  tempInvMode = val || 'avg';
+  renderTempHistoryChart();
+}
+
+function renderTempHistoryChart() {
+  const canvas = $('tempHistoryChart');
+  if (!canvas) return;
+  const th = getChartTheme();
+  const isLine = currentHistoryChartType === 'line' || currentHistoryChartType === 'area' || true;
+  const fill = currentHistoryChartType === 'area';
+  const items = currentHistoryItems || [];
+
+  // Populate dynamic per-inverter dropdown options from configured fleet / history data
+  const sel = $('tempInvMode');
+  if (sel) {
+    const invIds = new Set();
+    (fleetConfig || []).forEach(i => invIds.add(String(i.id)));
+    items.forEach(it => {
+      if (it.inv_temps_json) {
+        try { Object.keys(JSON.parse(it.inv_temps_json)).forEach(k => invIds.add(String(k))); } catch (_) {}
+      }
+    });
+    const sortedIds = [...invIds].sort((a, b) => Number(a) - Number(b));
+    const opts = [
+      '<option value="avg">All Inverters (Avg)</option>',
+      '<option value="separate">Each Inverter Separately</option>',
+      ...sortedIds.map(id => `<option value="inv_${id}">Inverter ${id} Only</option>`),
+    ].join('');
+    if (sel.dataset.sig !== sortedIds.join(',')) {
+      sel.dataset.sig = sortedIds.join(',');
+      sel.innerHTML = opts;
+      sel.value = tempInvMode;
+    }
+  }
+
+  const datasets = [];
+  const invPalette = ['#ef4444', '#f97316', '#ec4899', '#8b5cf6', '#06b6d4', '#eab308', '#14b8a6', '#f43f5e', '#6366f1'];
+
+  if (tempToggles.inv) {
+    if (tempInvMode === 'separate') {
+      const invIds = new Set();
+      items.forEach(it => {
+        if (it.inv_temps_json) {
+          try { Object.keys(JSON.parse(it.inv_temps_json)).forEach(k => invIds.add(String(k))); } catch (_) {}
+        }
+      });
+      const sortedIds = [...invIds].sort((a, b) => Number(a) - Number(b));
+      if (sortedIds.length) {
+        sortedIds.forEach((id, idx) => {
+          const col = invPalette[idx % invPalette.length];
+          datasets.push({
+            label: `Inverter ${id} (°C)`,
+            data: items.map(it => {
+              try {
+                const m = it.inv_temps_json ? JSON.parse(it.inv_temps_json) : {};
+                return m[id] != null ? Number(m[id]) : null;
+              } catch (_) { return null; }
+            }),
+            borderColor: col,
+            backgroundColor: fill ? `${col}28` : col,
+            fill,
+            tension: 0.25,
+            spanGaps: true,
+            pointRadius: 2,
+          });
+        });
+      } else {
+        datasets.push({
+          label: 'Inverter Max Temp (°C)',
+          data: items.map(it => it.max_inv_temp != null ? Number(it.max_inv_temp) : null),
+          borderColor: '#ef4444',
+          backgroundColor: fill ? 'rgba(239,68,68,0.16)' : '#ef4444',
+          fill,
+          tension: 0.25,
+          spanGaps: true,
+          pointRadius: 2,
+        });
+      }
+    } else if (tempInvMode.startsWith('inv_')) {
+      const targetId = tempInvMode.slice(4);
+      datasets.push({
+        label: `Inverter ${targetId} (°C)`,
+        data: items.map(it => {
+          try {
+            const m = it.inv_temps_json ? JSON.parse(it.inv_temps_json) : {};
+            if (m[targetId] != null) return Number(m[targetId]);
+          } catch (_) {}
+          return it.max_inv_temp != null ? Number(it.max_inv_temp) : null;
+        }),
+        borderColor: '#ef4444',
+        backgroundColor: fill ? 'rgba(239,68,68,0.16)' : '#ef4444',
+        fill,
+        tension: 0.25,
+        spanGaps: true,
+        pointRadius: 2,
+      });
+    } else {
+      datasets.push({
+        label: 'Inverter Temp Avg/Max (°C)',
+        data: items.map(it => {
+          const v = it.avg_inv_temp != null ? it.avg_inv_temp : it.max_inv_temp;
+          return v != null ? Number(v) : null;
+        }),
+        borderColor: '#ef4444',
+        backgroundColor: fill ? 'rgba(239,68,68,0.16)' : '#ef4444',
+        fill,
+        tension: 0.25,
+        spanGaps: true,
+        pointRadius: 2,
+      });
+    }
+  }
+
+  if (tempToggles.pi) {
+    datasets.push({
+      label: 'Raspberry Pi CPU (°C)',
+      data: items.map(it => it.max_pi_temp != null ? Number(it.max_pi_temp) : null),
+      borderColor: '#0284c7',
+      backgroundColor: fill ? 'rgba(2,132,199,0.16)' : '#0284c7',
+      fill,
+      tension: 0.25,
+      spanGaps: true,
+      pointRadius: 2,
+    });
+  }
+
+  if (tempToggles.batt) {
+    datasets.push({
+      label: 'Battery Temp (°C)',
+      data: items.map(it => it.max_batt_temp != null ? Number(it.max_batt_temp) : null),
+      borderColor: '#10b981',
+      backgroundColor: fill ? 'rgba(16,185,129,0.16)' : '#10b981',
+      fill,
+      tension: 0.25,
+      spanGaps: true,
+      pointRadius: 2,
+    });
+  }
+
+  const useBar = currentHistoryChartType === 'bar' || currentHistoryChartType === 'stacked';
+  tempHistoryChart = createChartSafe('tempHistoryChart', {
+    type: useBar ? 'bar' : 'line',
+    data: {
+      labels: items.map(i => i.label),
+      datasets,
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      interaction: { mode: 'index', intersect: false },
+      plugins: { legend: { labels: { color: th.text } } },
+      scales: {
+        x: { ticks: { color: th.tick }, grid: { display: false } },
+        y: { ticks: { color: th.tick }, grid: { color: th.grid } },
+      },
+    },
+  });
 }
 
 function buildEnergyDatasets(pvArr, battArr, gridArr, loadArr) {
@@ -1262,23 +1565,48 @@ function renderHistoryChart() {
   const canvas = $('historyChart');
   if (!canvas) return;
   const th = getChartTheme();
-  const isLine = currentHistoryChartType === 'line' || currentHistoryChartType === 'area';
-  const isStacked = currentHistoryChartType === 'stacked';
-  const ctx = canvas.getContext('2d');
-  if (historyChart) {
-    try { historyChart.destroy(); } catch (_) {}
-    historyChart = null;
+  const isLine = currentHistoryChartType === 'line' || currentHistoryChartType === 'area' || currentHistoryMetric !== 'energy';
+  const isStacked = currentHistoryChartType === 'stacked' && currentHistoryMetric === 'energy';
+  const fill = currentHistoryChartType === 'area';
+
+  let datasets;
+  if (currentHistoryMetric === 'batt_v') {
+    datasets = [
+      { label: 'Max Batt (V)', data: currentHistoryItems.map(i => i.max_batt_v != null ? +Number(i.max_batt_v).toFixed(2) : null), borderColor: '#10b981', backgroundColor: '#10b981', tension: 0.25, spanGaps: true, pointRadius: 2 },
+      { label: 'Avg Batt (V)', data: currentHistoryItems.map(i => i.avg_batt_v != null ? +Number(i.avg_batt_v).toFixed(2) : null), borderColor: '#0284c7', backgroundColor: '#0284c7', tension: 0.25, spanGaps: true, pointRadius: 2 },
+      { label: 'Min Batt (V)', data: currentHistoryItems.map(i => i.min_batt_v != null ? +Number(i.min_batt_v).toFixed(2) : null), borderColor: '#ef4444', backgroundColor: '#ef4444', tension: 0.25, spanGaps: true, pointRadius: 2 },
+    ];
+  } else if (currentHistoryMetric === 'grid_v') {
+    datasets = [
+      { label: 'Max Grid (V)', data: currentHistoryItems.map(i => i.max_grid_v != null ? +Number(i.max_grid_v).toFixed(1) : null), borderColor: '#ef4444', backgroundColor: '#ef4444', tension: 0.25, spanGaps: true, pointRadius: 2 },
+      { label: 'Avg Grid (V)', data: currentHistoryItems.map(i => i.avg_grid_v != null ? +Number(i.avg_grid_v).toFixed(1) : null), borderColor: '#f59e0b', backgroundColor: '#f59e0b', tension: 0.25, spanGaps: true, pointRadius: 2 },
+      { label: 'Min Grid (V)', data: currentHistoryItems.map(i => i.min_grid_v != null ? +Number(i.min_grid_v).toFixed(1) : null), borderColor: '#0284c7', backgroundColor: '#0284c7', tension: 0.25, spanGaps: true, pointRadius: 2 },
+    ];
+  } else if (currentHistoryMetric === 'batt_soc') {
+    datasets = [
+      { label: 'Max SOC (%)', data: currentHistoryItems.map(i => i.max_soc != null ? +Number(i.max_soc).toFixed(1) : null), borderColor: '#10b981', backgroundColor: 'rgba(16,185,129,0.16)', fill, tension: 0.25, spanGaps: true, pointRadius: 2 },
+      { label: 'Avg SOC (%)', data: currentHistoryItems.map(i => i.avg_soc != null ? +Number(i.avg_soc).toFixed(1) : null), borderColor: '#0284c7', backgroundColor: 'rgba(2,132,199,0.16)', fill: false, tension: 0.25, spanGaps: true, pointRadius: 2 },
+      { label: 'Min SOC (%)', data: currentHistoryItems.map(i => i.min_soc != null ? +Number(i.min_soc).toFixed(1) : null), borderColor: '#f59e0b', backgroundColor: 'rgba(245,158,11,0.16)', fill: false, tension: 0.25, spanGaps: true, pointRadius: 2 },
+    ];
+  } else if (currentHistoryMetric === 'peak_w') {
+    datasets = [
+      { label: 'Peak Home Load (W)', data: currentHistoryItems.map(i => Math.round(i.max_load_w || 0)), borderColor: th.loadColor, backgroundColor: th.loadColor, tension: 0.25, pointRadius: 2 },
+      { label: 'Peak Solar PV (W)', data: currentHistoryItems.map(i => Math.round(i.max_pv_w || 0)), borderColor: '#f59e0b', backgroundColor: '#f59e0b', tension: 0.25, pointRadius: 2 },
+    ];
+  } else {
+    datasets = buildEnergyDatasets(
+      currentHistoryItems.map(i => +(i.pv_kwh || 0).toFixed(2)),
+      currentHistoryItems.map(i => +(i.battery_charge_kwh || 0).toFixed(2)),
+      currentHistoryItems.map(i => +(i.grid_kwh || 0).toFixed(2)),
+      currentHistoryItems.map(i => +(i.load_kwh || 0).toFixed(2)),
+    );
   }
-  historyChart = new Chart(ctx, {
+
+  historyChart = createChartSafe('historyChart', {
     type: isLine ? 'line' : 'bar',
     data: {
       labels: currentHistoryItems.map(i => i.label),
-      datasets: buildEnergyDatasets(
-        currentHistoryItems.map(i => +(i.pv_kwh || 0).toFixed(2)),
-        currentHistoryItems.map(i => +(i.battery_charge_kwh || 0).toFixed(2)),
-        currentHistoryItems.map(i => +(i.grid_kwh || 0).toFixed(2)),
-        currentHistoryItems.map(i => +(i.load_kwh || 0).toFixed(2)),
-      ),
+      datasets,
     },
     options: {
       responsive: true,
@@ -1320,6 +1648,7 @@ async function onDayPickerChange(dateStr) {
 }
 
 async function loadHistory(period = 'daily', days = 30, startDate = null, endDate = null, skipAutoDay = false) {
+  const seq = ++_historyLoadSeq;
   currentHistoryPeriod = period;
   currentHistoryDays = days;
   updateHistoryButtonHighlight(period, days);
@@ -1330,6 +1659,7 @@ async function loadHistory(period = 'daily', days = 30, startDate = null, endDat
     if (startDate) url += `&start_date=${encodeURIComponent(startDate)}`;
     if (endDate) url += `&end_date=${encodeURIComponent(endDate)}`;
     const res = await api(url);
+    if (seq !== _historyLoadSeq) return; // Ignore stale out-of-order response
     currentHistoryItems = res.items || [];
     currentHistoryRange = { start: res.start_date || '', end: res.end_date || '' };
     const t = res.totals || {};
@@ -1345,6 +1675,7 @@ async function loadHistory(period = 'daily', days = 30, startDate = null, endDat
       : 'No historical data yet. Import ICMSolar.db in Settings or let OpenICM record live data.';
 
     renderHistoryChart();
+    renderTempHistoryChart();
 
     if (!skipAutoDay && period === 'daily' && currentHistoryItems.length > 0) {
       const latestDay = currentHistoryItems[currentHistoryItems.length - 1].label;
@@ -1419,10 +1750,45 @@ function renderDayDetailChart() {
   const fill = currentHistoryChartType === 'area';
   const canvas = $('dayHourlyChart');
   if (!canvas) return;
-  const ctx = canvas.getContext('2d');
-  if (dayHourlyChart) {
-    try { dayHourlyChart.destroy(); } catch (_) {}
-    dayHourlyChart = null;
+
+  // If user selected Battery Volts / Amps / SOC on 24h breakdown, plot from trend_samples in the window!
+  if (currentDayMetric !== 'power') {
+    const tList = (cachedDayTrends || []).filter(t => {
+      const hh = parseInt(String(t.ts || '').slice(11, 13), 10);
+      return !Number.isNaN(hh) && hh >= startH && hh < endH;
+    });
+    const mMap = {
+      batt_v: { label: 'Battery Voltage (V)', key: 'battery_v', color: '#10b981' },
+      batt_a: { label: 'Battery Current (A)', key: 'battery_a', color: '#0284c7' },
+      batt_soc: { label: 'Battery SOC (%)', key: 'battery_soc', color: '#f59e0b' },
+    };
+    const cfg = mMap[currentDayMetric] || mMap.batt_v;
+    dayHourlyChart = createChartSafe('dayHourlyChart', {
+      type: 'line',
+      data: {
+        labels: tList.map(t => String(t.ts || '').slice(11, 16)),
+        datasets: [{
+          label: cfg.label,
+          data: tList.map(t => Number(t[cfg.key] || 0)),
+          borderColor: cfg.color,
+          backgroundColor: `${cfg.color}28`,
+          fill: currentHistoryChartType === 'area',
+          tension: 0.25,
+          pointRadius: 0,
+        }],
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
+        plugins: { legend: { labels: { color: th.text } } },
+        scales: {
+          x: { ticks: { color: th.tick, maxTicksLimit: 12 }, grid: { display: false } },
+          y: { ticks: { color: th.tick }, grid: { color: th.grid } },
+        },
+      },
+    });
+    return;
   }
 
   if (windowTrends.length >= 2) {
@@ -1436,7 +1802,7 @@ function renderDayDetailChart() {
       tension: 0.25,
       pointRadius: 0,
     });
-    dayHourlyChart = new Chart(ctx, {
+    dayHourlyChart = createChartSafe('dayHourlyChart', {
       type: useLine ? 'line' : 'bar',
       data: {
         labels: windowTrends.map(t => String(t.ts || '').slice(11, 16)),
@@ -1462,7 +1828,7 @@ function renderDayDetailChart() {
   }
 
   const slicedHrs = hrs.filter(h => h.hour >= startH && h.hour < endH);
-  dayHourlyChart = new Chart(ctx, {
+  dayHourlyChart = createChartSafe('dayHourlyChart', {
     type: isLine ? 'line' : 'bar',
     data: {
       labels: slicedHrs.map(h => `${String(h.hour).padStart(2, '0')}:00`),
@@ -1631,7 +1997,11 @@ async function recheckAlarmsNow() {
 async function acknowledgeAlarms() {
   try {
     const res = await api('/api/alarms/acknowledge', { method: 'POST' });
-    showToast(`Acknowledged ${res.acknowledged} alarm record(s) in app`);
+    if ($('alarmBanner')) $('alarmBanner').classList.add('hidden');
+    if ($('navAlarmBadge')) $('navAlarmBadge').classList.add('hidden');
+    showToast(`Cleared ${res.acknowledged} alarm(s) from dashboard`);
+    const st = await api('/api/status');
+    renderStatus(st);
     loadAlarmsAndLogs();
   } catch (e) { showToast(e.message, true); }
 }
@@ -1769,16 +2139,23 @@ function renderSocMethodStatus(info) {
   if ($('socMethodActiveSummary')) {
     $('socMethodActiveSummary').textContent = `Active Source: ${info.source_label || info.mode}`;
   }
-  if ($('socCoulombLiveStats')) {
-    const vRange = (info.min_v_seen != null && info.max_v_seen != null)
-      ? ` · Seen V: ${Number(info.min_v_seen).toFixed(1)}V–${Number(info.max_v_seen).toFixed(1)}V`
-      : '';
-    const aRange = (info.min_a_seen != null && info.max_a_seen != null)
-      ? ` · Seen A: ${Number(info.min_a_seen).toFixed(1)}A to +${Number(info.max_a_seen).toFixed(1)}A`
-      : '';
+  if ($('socLearnedCapVal')) {
+    const learned = Number(info.learned_capacity_ah || 0);
+    $('socLearnedCapVal').textContent = learned >= 20 ? `${learned.toFixed(1)} Ah` : 'Learning...';
+  }
+  if ($('socStatTracked')) {
     const estTag = info.capacity_is_estimated ? ' (Auto/Est)' : '';
-    $('socCoulombLiveStats').textContent =
-      `Tracked: ${Number(info.remaining_ah || 0).toFixed(1)} / ${Number(info.effective_capacity_ah || 0).toFixed(0)} Ah${estTag} (${Number(info.coulomb_soc || 0).toFixed(1)}%)${vRange}${aRange}`;
+    $('socStatTracked').textContent = `${Number(info.remaining_ah || 0).toFixed(1)} / ${Number(info.effective_capacity_ah || 0).toFixed(0)} Ah${estTag} (${Number(info.coulomb_soc || 0).toFixed(1)}%)`;
+  }
+  if ($('socStatSeenV')) {
+    $('socStatSeenV').textContent = (info.min_v_seen != null && info.max_v_seen != null)
+      ? `${Number(info.min_v_seen).toFixed(1)} V – ${Number(info.max_v_seen).toFixed(1)} V`
+      : 'Waiting for readings...';
+  }
+  if ($('socStatSeenA')) {
+    $('socStatSeenA').textContent = (info.min_a_seen != null && info.max_a_seen != null)
+      ? `${Number(info.min_a_seen).toFixed(1)} A to +${Number(info.max_a_seen).toFixed(1)} A`
+      : 'Waiting for readings...';
   }
   if ($('socRs485LiveStats')) {
     const online = info.bms_online_count || 0;
@@ -1847,9 +2224,12 @@ async function loadSettings() {
       $('socCoulombHybrid').checked = bmsCfg.coulomb_auto_hybrid !== false;
     }
     const auto = s.automation || {};
-    $('autoEnabled').checked = !!auto.enabled;
-    $('autoUseDynamic').checked = !!auto.use_dynamic_tariff;
-    $('autoFallback').checked = !!auto.fallback_to_schedule;
+    let mode = 'scheduled';
+    if (!auto.enabled) mode = 'off';
+    else if (auto.use_dynamic_tariff && auto.fallback_to_schedule) mode = 'dynamic_fallback';
+    else if (auto.use_dynamic_tariff) mode = 'dynamic';
+    else mode = 'scheduled';
+    selectAutomationMode(mode);
     $('autoCheapThresh').value = auto.tariff_price_threshold_pence ?? 12;
     $('autoCheapAmps').value = auto.tariff_cheap_charge_amps ?? 60;
     $('autoPlungeThresh').value = auto.tariff_plunge_threshold_pence ?? 0;
@@ -1858,7 +2238,6 @@ async function loadSettings() {
     $('autoSocGuard').checked = !!auto.use_soc_guard;
     $('autoSocGrid').value = auto.soc_to_grid ?? 25;
     $('autoSocStop').value = auto.soc_stop_ac_charge ?? 95;
-    toggleDynamicTariffFields();
 
     const t = s.tariff || {};
     $('tariffProvider').value = t.provider || 'octopus';
@@ -1894,6 +2273,9 @@ async function loadSettings() {
       }
       $('setTimezone').value = tz;
     }
+    const langCode = sys.language || localStorage.getItem('openicm_lang') || 'en';
+    if (window.populateLanguageSelector) window.populateLanguageSelector($('setLanguage'), langCode);
+    if (window.applyLanguage) window.applyLanguage(langCode);
     if ($('uiReducedMotion')) $('uiReducedMotion').checked = localStorage.getItem('openicm_reduced_motion') === '1';
     if ($('uiForceScrollDock')) $('uiForceScrollDock').checked = localStorage.getItem('openicm_force_scroll') === '1';
     const hw = s.hardware || {};
@@ -2790,13 +3172,44 @@ async function bootAuthenticatedApp() {
     setInterval(() => {
       if (activeTab === 'dashboard' && !_liveSliderBusy && currentUser) loadLiveTrends();
     }, 30000);
+    // Smooth breathing fade cycle for Battery status ("Discharging" <-> "XXX Ah remaining", "Charging" <-> "XXX Ah to go")
+    setInterval(() => {
+      const metaEl = $('kpiBattMeta');
+      if (!metaEl || activeTab !== 'dashboard') return;
+      if (!_battMetaSecondary) {
+        _battMetaShowAlt = false;
+        metaEl.classList.remove('meta-fade-out');
+        metaEl.textContent = _battMetaPrimary;
+        return;
+      }
+      metaEl.classList.add('meta-fade-out');
+      clearTimeout(_battMetaFadeTimer);
+      _battMetaFadeTimer = setTimeout(() => {
+        _battMetaShowAlt = !_battMetaShowAlt;
+        metaEl.textContent = (_battMetaShowAlt && _battMetaSecondary) ? _battMetaSecondary : _battMetaPrimary;
+        metaEl.classList.remove('meta-fade-out');
+      }, 560);
+    }, 3800);
   }
+}
+
+function onLanguageChange(code) {
+  if (window.applyLanguage) window.applyLanguage(code);
+  api('/api/settings', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ system: { language: code } }),
+  }).catch(() => {});
+  showToast('Language updated');
 }
 
 // ---------- Init ----------
 (async function init() {
   applyChartAnimationPref(localStorage.getItem('openicm_reduced_motion') === '1');
   document.body.classList.toggle('force-scroll-dock', localStorage.getItem('openicm_force_scroll') === '1');
+  const savedLang = localStorage.getItem('openicm_lang') || 'en';
+  if (window.populateLanguageSelector) window.populateLanguageSelector($('setLanguage'), savedLang);
+  if (window.applyLanguage) window.applyLanguage(savedLang);
   const savedTheme = localStorage.getItem('openicm_theme');
   applyTheme(savedTheme === 'dark');
   const authed = await checkAuthState();
@@ -2804,20 +3217,33 @@ async function bootAuthenticatedApp() {
     await bootAuthenticatedApp();
   }
 
-  // Cleanly re-sync charts on mobile portrait <-> landscape orientation change or window resize
+  // Cleanly re-fit & rebuild active charts on mobile portrait <-> landscape orientation change or window resize
   let _resizeTimer = null;
   const onViewportResize = () => {
     clearTimeout(_resizeTimer);
+    // Clear stale wide inline canvas widths immediately so portrait rotation never squashes text
+    document.querySelectorAll('.chart-wrap canvas').forEach(c => { c.style.width = '100%'; });
     _resizeTimer = setTimeout(() => {
-      [liveChart, dayHourlyChart, historyChart, tariffChart, bmsCellChart].forEach(ch => {
-        if (ch && ch.canvas && ch.canvas.isConnected) {
-          try { ch.resize(); } catch (_) {}
+      requestAnimationFrame(() => {
+        if (activeTab === 'dashboard' && cachedLiveTrends.length) {
+          if (liveChart) { try { liveChart.destroy(); } catch (_) {} liveChart = null; }
+          renderLiveTrendChart();
         }
+        if (activeTab === 'history') {
+          if (currentHistoryItems.length) {
+            renderHistoryChart();
+            renderTempHistoryChart();
+          }
+          if (cachedDayDetail) renderDayDetailChart();
+        }
+        if (activeTab === 'schedule' && cachedTariffRates.length) loadTariffRates();
+        if (activeTab === 'bms' && latestBms) renderBmsPanel(latestBms);
       });
-      if (activeTab === 'dashboard' && cachedLiveTrends.length) renderLiveTrendChart();
-      if (activeTab === 'history' && cachedDayDetail) renderDayDetailChart();
-    }, 180);
+    }, 260);
   };
+  if (screen && screen.orientation && screen.orientation.addEventListener) {
+    screen.orientation.addEventListener('change', onViewportResize);
+  }
   window.addEventListener('orientationchange', onViewportResize);
   window.addEventListener('resize', onViewportResize);
 

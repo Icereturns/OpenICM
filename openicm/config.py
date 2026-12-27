@@ -15,6 +15,7 @@ DEFAULT_SETTINGS = {
     "system": {
         "site_name": "My Solar System",
         "timezone": "auto",  # "auto" (OS timezone with automatic DST) or IANA name e.g. "Europe/London"
+        "language": "en",  # UI language code (30 supported languages)
         "currency_symbol": "£",
         "tariff_unit": "p/kWh",
         "pv_capacity_w": 6000,

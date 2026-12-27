@@ -90,6 +90,19 @@ class SimAlarmRequest(BaseModel):
     description: str = "Fan locked"
 
 
+def _read_pi_temp_c() -> Optional[float]:
+    """Read Raspberry Pi / Linux CPU temperature in °C from thermal_zone0 (None if unavailable)."""
+    try:
+        p = Path("/sys/class/thermal/thermal_zone0/temp")
+        if p.exists():
+            raw = p.read_text(encoding="utf-8").strip()
+            if raw:
+                return round(float(raw) / 1000.0, 1)
+    except Exception:
+        pass
+    return None
+
+
 class OpenICMRuntime:
     def __init__(self, db: Optional[Database] = None):
         self.db = db or Database()
@@ -100,6 +113,8 @@ class OpenICMRuntime:
         self.bms_drivers: List[tuple] = self._build_bms_drivers()
         self.latest_telemetry: Optional[SystemTelemetry] = None
         self.latest_bms_bank: Optional[Dict[str, Any]] = None
+        self.latest_pi_temp_c: Optional[float] = _read_pi_temp_c()
+        self.acknowledged_alarms: Set[tuple] = set()
         self.ws_clients: Set[WebSocket] = set()
         self.mqtt = MQTTBridge(on_mode_command=self._handle_mqtt_mode)
         self._tasks: List[asyncio.Task] = []
@@ -241,6 +256,7 @@ class OpenICMRuntime:
             "soc_method": self.soc_tracker.get_status(settings, self.latest_bms_bank),
             "active_model_id": str(settings.get("hardware", {}).get("model") or "mks_5k"),
             "active_model": get_model_spec(str(settings.get("hardware", {}).get("model") or "mks_5k")),
+            "pi_temp_c": self.latest_pi_temp_c,
         }
 
     async def _broadcast_ws(self, payload: Dict[str, Any]) -> None:
@@ -369,12 +385,36 @@ class OpenICMRuntime:
                 if soc_patch:
                     self.db.update_settings({"bms": soc_patch})
 
-                # Sync active alarms per inverter
+                # Sync active alarms per inverter & suppress alarms acknowledged in-app from Dashboard banner
+                current_hw_keys = {(int(a.get("inverter_id", 0)), str(a.get("code", ""))) for a in tel.active_alarms}
+                self.acknowledged_alarms.intersection_update(current_hw_keys)
+                tel.active_alarms = [
+                    a for a in tel.active_alarms
+                    if (int(a.get("inverter_id", 0)), str(a.get("code", ""))) not in self.acknowledged_alarms
+                ]
                 for inv in tel.inverters:
                     self.db.sync_active_alarms(
                         inv.inverter_id,
                         [a.to_dict() for a in inv.alarms],
                     )
+
+                # Read Raspberry Pi CPU temperature & BMS battery temperature
+                self.latest_pi_temp_c = _read_pi_temp_c()
+                batt_temps: List[float] = []
+                if self.latest_bms_bank and self.latest_bms_bank.get("packs"):
+                    for pk in self.latest_bms_bank["packs"]:
+                        if pk.get("connected"):
+                            for tv in (pk.get("temperatures_c") or []):
+                                if tv is not None and float(tv) > -40:
+                                    batt_temps.append(float(tv))
+                            if pk.get("mos_temp_c") and float(pk["mos_temp_c"]) > 0:
+                                batt_temps.append(float(pk["mos_temp_c"]))
+                max_batt_temp = round(max(batt_temps), 1) if batt_temps else None
+                per_inv_temps = {
+                    str(inv.inverter_id): round(float(inv.heatsink_temp_c), 1)
+                    for inv in tel.inverters
+                    if inv.connected and inv.heatsink_temp_c > 0
+                }
 
                 # Run automation decision
                 await _to_thread(self.automation.apply, self.driver, tel)
@@ -396,7 +436,10 @@ class OpenICMRuntime:
                         inverter_mode=tel.system_mode,
                         dt_seconds=dt,
                         grid_v=tel.grid_voltage,
-                        inv_temp=tel.max_temp_c,
+                        inv_temp=tel.max_temp_c if tel.max_temp_c > 0 else None,
+                        pi_temp=self.latest_pi_temp_c,
+                        batt_temp=max_batt_temp,
+                        inv_temps=per_inv_temps,
                     )
 
                 mqtt_cfg = settings.get("integrations", {}).get("mqtt", {})
@@ -856,9 +899,18 @@ async def get_alarms(active_only: bool = False, limit: int = Query(100, ge=1, le
 @app.post("/api/alarms/acknowledge")
 async def acknowledge_alarms(inverter_id: Optional[int] = None):
     count = runtime.db.acknowledge_alarms(inverter_id=inverter_id)
+    if runtime.latest_telemetry:
+        for a in list(runtime.latest_telemetry.active_alarms):
+            aid = int(a.get("inverter_id", 0))
+            if inverter_id is None or aid == inverter_id:
+                runtime.acknowledged_alarms.add((aid, str(a.get("code", ""))))
+        runtime.latest_telemetry.active_alarms = [
+            a for a in runtime.latest_telemetry.active_alarms
+            if (int(a.get("inverter_id", 0)), str(a.get("code", ""))) not in runtime.acknowledged_alarms
+        ]
     runtime.db.log_command(
         "ACK_ALARMS",
-        f"Acknowledged {count} alarm record(s) in app (note: active hardware QPIWS flags auto-clear only when the inverter condition resolves)",
+        f"Cleared {count} alarm(s) from dashboard & app view",
         inverter_id or 0,
         "manual",
         True,
@@ -875,6 +927,7 @@ async def clear_alarm_history():
 
 @app.post("/api/alarms/recheck")
 async def recheck_alarms():
+    runtime.acknowledged_alarms.clear()
     tel = await _to_thread(runtime.driver.poll)
     runtime.latest_telemetry = tel
     for inv in tel.inverters:

@@ -204,6 +204,32 @@ class Database:
                     """
                 )
 
+                # Safe auto-migration for temperature & per-inverter telemetry columns on existing databases
+                def _ensure_cols(table: str, cols: List[Tuple[str, str]]) -> None:
+                    existing = {r[1] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+                    for col_name, col_def in cols:
+                        if col_name not in existing:
+                            conn.execute(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def}")
+
+                _ensure_cols(
+                    "trend_samples",
+                    [
+                        ("inv_temp", "REAL DEFAULT NULL"),
+                        ("pi_temp", "REAL DEFAULT NULL"),
+                        ("batt_temp", "REAL DEFAULT NULL"),
+                        ("inv_temps_json", "TEXT DEFAULT '{}'"),
+                    ],
+                )
+                _ensure_cols(
+                    "daily_totals",
+                    [
+                        ("max_pi_temp", "REAL DEFAULT NULL"),
+                        ("max_batt_temp", "REAL DEFAULT NULL"),
+                        ("avg_inv_temp", "REAL DEFAULT NULL"),
+                        ("inv_temps_json", "TEXT DEFAULT '{}'"),
+                    ],
+                )
+
                 # Seed 48 default half-hour slots if empty
                 slot_cnt = conn.execute("SELECT COUNT(*) FROM schedule_slots").fetchone()[0]
                 if slot_cnt == 0:
@@ -325,17 +351,31 @@ class Database:
         dt_seconds: float = 15.0,
         grid_v: Optional[float] = None,
         inv_temp: Optional[float] = None,
+        pi_temp: Optional[float] = None,
+        batt_temp: Optional[float] = None,
+        inv_temps: Optional[Dict[str, float]] = None,
     ) -> None:
+        inv_temps_clean = {str(k): round(float(v), 1) for k, v in (inv_temps or {}).items() if v is not None and float(v) > 0}
+        inv_temps_str = json.dumps(inv_temps_clean)
+        avg_inv_t = (
+            round(sum(inv_temps_clean.values()) / len(inv_temps_clean), 1)
+            if inv_temps_clean
+            else inv_temp
+        )
         with self._lock:
             conn = self._connect()
             try:
                 conn.execute(
                     """
                     INSERT OR REPLACE INTO trend_samples
-                    (ts, grid_w, load_w, pv_w, battery_w, battery_v, battery_a, battery_soc, inverter_mode)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (ts, grid_w, load_w, pv_w, battery_w, battery_v, battery_a, battery_soc, inverter_mode,
+                     inv_temp, pi_temp, batt_temp, inv_temps_json)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (ts, grid_w, load_w, pv_w, battery_w, battery_v, battery_a, battery_soc, inverter_mode),
+                    (
+                        ts, grid_w, load_w, pv_w, battery_w, battery_v, battery_a, battery_soc, inverter_mode,
+                        inv_temp, pi_temp, batt_temp, inv_temps_str,
+                    ),
                 )
 
                 # Accumulate into hourly_totals and daily_totals
@@ -364,15 +404,30 @@ class Database:
                         (date_str, hour, grid_kwh, load_kwh, pv_kwh, chg_kwh, dis_kwh),
                     )
 
+                    # Merge per-inverter daily max temperatures
+                    existing_inv_t: Dict[str, float] = {}
+                    prev_row = conn.execute(
+                        "SELECT inv_temps_json FROM daily_totals WHERE record_date = ?", (date_str,)
+                    ).fetchone()
+                    if prev_row and prev_row[0]:
+                        try:
+                            existing_inv_t = json.loads(prev_row[0])
+                        except Exception:
+                            existing_inv_t = {}
+                    for k, v in inv_temps_clean.items():
+                        existing_inv_t[k] = round(max(float(existing_inv_t.get(k, 0.0)), v), 1)
+                    merged_inv_temps_str = json.dumps(existing_inv_t)
+
                     conn.execute(
                         """
                         INSERT INTO daily_totals (
                             record_date, grid_kwh, load_kwh, pv_kwh, solar_used_kwh,
                             battery_charge_kwh, battery_discharge_kwh, grid_export_kwh,
                             max_pv_w, max_load_w, min_batt_v, max_batt_v, min_soc, max_soc,
-                            min_grid_v, max_grid_v, max_inv_temp
+                            min_grid_v, max_grid_v, max_inv_temp, max_pi_temp, max_batt_temp,
+                            avg_inv_temp, inv_temps_json
                         )
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         ON CONFLICT(record_date) DO UPDATE SET
                             grid_kwh = grid_kwh + excluded.grid_kwh,
                             load_kwh = load_kwh + excluded.load_kwh,
@@ -389,7 +444,11 @@ class Database:
                             max_soc = CASE WHEN max_soc IS NULL THEN excluded.max_soc ELSE MAX(max_soc, excluded.max_soc) END,
                             min_grid_v = CASE WHEN excluded.min_grid_v IS NULL THEN min_grid_v WHEN min_grid_v IS NULL THEN excluded.min_grid_v ELSE MIN(min_grid_v, excluded.min_grid_v) END,
                             max_grid_v = CASE WHEN excluded.max_grid_v IS NULL THEN max_grid_v WHEN max_grid_v IS NULL THEN excluded.max_grid_v ELSE MAX(max_grid_v, excluded.max_grid_v) END,
-                            max_inv_temp = CASE WHEN excluded.max_inv_temp IS NULL THEN max_inv_temp WHEN max_inv_temp IS NULL THEN excluded.max_inv_temp ELSE MAX(max_inv_temp, excluded.max_inv_temp) END
+                            max_inv_temp = CASE WHEN excluded.max_inv_temp IS NULL THEN max_inv_temp WHEN max_inv_temp IS NULL THEN excluded.max_inv_temp ELSE MAX(max_inv_temp, excluded.max_inv_temp) END,
+                            max_pi_temp = CASE WHEN excluded.max_pi_temp IS NULL THEN max_pi_temp WHEN max_pi_temp IS NULL THEN excluded.max_pi_temp ELSE MAX(max_pi_temp, excluded.max_pi_temp) END,
+                            max_batt_temp = CASE WHEN excluded.max_batt_temp IS NULL THEN max_batt_temp WHEN max_batt_temp IS NULL THEN excluded.max_batt_temp ELSE MAX(max_batt_temp, excluded.max_batt_temp) END,
+                            avg_inv_temp = CASE WHEN excluded.avg_inv_temp IS NULL THEN avg_inv_temp ELSE excluded.avg_inv_temp END,
+                            inv_temps_json = excluded.inv_temps_json
                         """,
                         (
                             date_str,
@@ -409,6 +468,10 @@ class Database:
                             grid_v if grid_v and grid_v > 0 else None,
                             grid_v if grid_v and grid_v > 0 else None,
                             inv_temp,
+                            pi_temp,
+                            batt_temp,
+                            avg_inv_t,
+                            merged_inv_temps_str,
                         ),
                     )
                 conn.commit()
@@ -473,8 +536,14 @@ class Database:
                         """
                         SELECT record_date AS label, grid_kwh, load_kwh, pv_kwh,
                                battery_charge_kwh, battery_discharge_kwh, grid_export_kwh,
-                               max_pv_w, max_load_w, min_batt_v, max_batt_v, min_soc, max_soc,
-                               min_grid_v, max_grid_v, max_inv_temp, cost_saving
+                               max_pv_w, max_load_w, min_batt_v, max_batt_v,
+                               ROUND((COALESCE(min_batt_v, max_batt_v) + COALESCE(max_batt_v, min_batt_v)) / 2.0, 2) AS avg_batt_v,
+                               min_soc, max_soc,
+                               ROUND((COALESCE(min_soc, max_soc) + COALESCE(max_soc, min_soc)) / 2.0, 1) AS avg_soc,
+                               min_grid_v, max_grid_v,
+                               ROUND((COALESCE(min_grid_v, max_grid_v) + COALESCE(max_grid_v, min_grid_v)) / 2.0, 1) AS avg_grid_v,
+                               max_inv_temp, COALESCE(avg_inv_temp, max_inv_temp) AS avg_inv_temp,
+                               max_pi_temp, max_batt_temp, inv_temps_json, cost_saving
                         FROM daily_totals
                         WHERE record_date >= ? AND record_date <= ?
                         ORDER BY record_date
@@ -495,6 +564,19 @@ class Database:
                                SUM(grid_export_kwh) AS grid_export_kwh,
                                MAX(max_pv_w) AS max_pv_w,
                                MAX(max_load_w) AS max_load_w,
+                               MIN(min_batt_v) AS min_batt_v,
+                               MAX(max_batt_v) AS max_batt_v,
+                               ROUND(AVG((COALESCE(min_batt_v, max_batt_v) + COALESCE(max_batt_v, min_batt_v)) / 2.0), 2) AS avg_batt_v,
+                               MIN(min_soc) AS min_soc,
+                               MAX(max_soc) AS max_soc,
+                               ROUND(AVG((COALESCE(min_soc, max_soc) + COALESCE(max_soc, min_soc)) / 2.0), 1) AS avg_soc,
+                               MIN(min_grid_v) AS min_grid_v,
+                               MAX(max_grid_v) AS max_grid_v,
+                               ROUND(AVG((COALESCE(min_grid_v, max_grid_v) + COALESCE(max_grid_v, min_grid_v)) / 2.0), 1) AS avg_grid_v,
+                               MAX(max_inv_temp) AS max_inv_temp,
+                               ROUND(AVG(COALESCE(avg_inv_temp, max_inv_temp)), 1) AS avg_inv_temp,
+                               MAX(max_pi_temp) AS max_pi_temp,
+                               MAX(max_batt_temp) AS max_batt_temp,
                                SUM(cost_saving) AS cost_saving
                         FROM daily_totals
                         WHERE record_date >= ? AND record_date <= ?
@@ -515,6 +597,19 @@ class Database:
                                SUM(grid_export_kwh) AS grid_export_kwh,
                                MAX(max_pv_w) AS max_pv_w,
                                MAX(max_load_w) AS max_load_w,
+                               MIN(min_batt_v) AS min_batt_v,
+                               MAX(max_batt_v) AS max_batt_v,
+                               ROUND(AVG((COALESCE(min_batt_v, max_batt_v) + COALESCE(max_batt_v, min_batt_v)) / 2.0), 2) AS avg_batt_v,
+                               MIN(min_soc) AS min_soc,
+                               MAX(max_soc) AS max_soc,
+                               ROUND(AVG((COALESCE(min_soc, max_soc) + COALESCE(max_soc, min_soc)) / 2.0), 1) AS avg_soc,
+                               MIN(min_grid_v) AS min_grid_v,
+                               MAX(max_grid_v) AS max_grid_v,
+                               ROUND(AVG((COALESCE(min_grid_v, max_grid_v) + COALESCE(max_grid_v, min_grid_v)) / 2.0), 1) AS avg_grid_v,
+                               MAX(max_inv_temp) AS max_inv_temp,
+                               ROUND(AVG(COALESCE(avg_inv_temp, max_inv_temp)), 1) AS avg_inv_temp,
+                               MAX(max_pi_temp) AS max_pi_temp,
+                               MAX(max_batt_temp) AS max_batt_temp,
                                SUM(cost_saving) AS cost_saving
                         FROM daily_totals
                         WHERE record_date >= ? AND record_date <= ?
@@ -535,6 +630,19 @@ class Database:
                                SUM(grid_export_kwh) AS grid_export_kwh,
                                MAX(max_pv_w) AS max_pv_w,
                                MAX(max_load_w) AS max_load_w,
+                               MIN(min_batt_v) AS min_batt_v,
+                               MAX(max_batt_v) AS max_batt_v,
+                               ROUND(AVG((COALESCE(min_batt_v, max_batt_v) + COALESCE(max_batt_v, min_batt_v)) / 2.0), 2) AS avg_batt_v,
+                               MIN(min_soc) AS min_soc,
+                               MAX(max_soc) AS max_soc,
+                               ROUND(AVG((COALESCE(min_soc, max_soc) + COALESCE(max_soc, min_soc)) / 2.0), 1) AS avg_soc,
+                               MIN(min_grid_v) AS min_grid_v,
+                               MAX(max_grid_v) AS max_grid_v,
+                               ROUND(AVG((COALESCE(min_grid_v, max_grid_v) + COALESCE(max_grid_v, min_grid_v)) / 2.0), 1) AS avg_grid_v,
+                               MAX(max_inv_temp) AS max_inv_temp,
+                               ROUND(AVG(COALESCE(avg_inv_temp, max_inv_temp)), 1) AS avg_inv_temp,
+                               MAX(max_pi_temp) AS max_pi_temp,
+                               MAX(max_batt_temp) AS max_batt_temp,
                                SUM(cost_saving) AS cost_saving
                         FROM daily_totals
                         WHERE record_date >= ? AND record_date <= ?

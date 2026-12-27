@@ -46,6 +46,7 @@ html, body {
   max-width: 1440px;
   margin: 0 auto;
   padding: 12px 16px 32px;
+  overflow-x: clip;
 }
 
 /* Top Bar */
@@ -759,8 +760,19 @@ body.theme-dark .tag-sbu { background: rgba(16,185,129,0.2); color: #6ee7b7; }
 body.theme-dark .tag-grid-chg { background: rgba(56,189,248,0.25); color: #7dd3fc; }
 body.theme-dark .tag-grid { background: rgba(245,158,11,0.22); color: #fcd34d; }
 
-/* Charts */
-.chart-wrap { position: relative; height: 300px; width: 100%; }
+/* Charts — strict mobile rotation containment so canvas can never squash text or overflow */
+.chart-wrap {
+  position: relative;
+  height: 300px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+}
+.chart-wrap canvas {
+  max-width: 100% !important;
+  display: block;
+}
 .chart-sm { height: 220px; }
 
 /* Alarms & Tables */
@@ -1164,3 +1176,96 @@ body.role-user #sendRawCmdBtn {
   pointer-events: none;
 }
 body.role-user #userMgmtCard { display: none !important; }
+
+/* Card containment & equal-height integration cards */
+.card { min-width: 0; max-width: 100%; }
+.integrations-grid > .card {
+  display: flex;
+  flex-direction: column;
+}
+.integrations-grid > .card > .form-grid {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+.integrations-grid .save-integ-btn {
+  margin-top: auto;
+}
+
+/* Interactive History Metric Buttons & Temperature Toggles */
+.kpi-mini-btn {
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.14s ease, background-color 0.14s ease, transform 0.08s ease;
+  font-family: inherit;
+  color: var(--text);
+}
+.kpi-mini-btn:hover { border-color: #2563eb; transform: translateY(-1px); }
+.kpi-mini-btn.active {
+  border-color: #2563eb;
+  background: rgba(37, 99, 235, 0.12);
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.18);
+}
+
+/* 4-Way Automation Mode Selector */
+.auto-mode-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.auto-mode-opt {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1.5px solid var(--border);
+  background: var(--surface-2);
+  cursor: pointer;
+  font-size: 0.9rem;
+  line-height: 1.35;
+}
+.auto-mode-opt input[type="radio"] {
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+  flex-shrink: 0;
+  accent-color: #2563eb;
+}
+.auto-mode-opt.active {
+  border-color: #2563eb;
+  background: rgba(37, 99, 235, 0.09);
+}
+
+/* Prominent Learned Capacity Box & Multi-line Live Stats */
+.learned-cap-box {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1.5px solid rgba(245, 158, 11, 0.5);
+  background: rgba(245, 158, 11, 0.10);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.learned-cap-box span {
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  color: #b45309;
+}
+body.theme-dark .learned-cap-box span { color: #fcd34d; }
+.learned-cap-box strong { font-size: 1.05rem; color: var(--text); }
+.coulomb-stats-lines {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+.coulomb-stats-lines div strong { color: var(--text); font-weight: 600; }
+#kpiBattMeta { transition: opacity 0.55s ease-in-out; }
+#kpiBattMeta.meta-fade-out { opacity: 0; }
