@@ -53,7 +53,8 @@ jobs:
           chmod +x scripts/customize_pi_image.sh
           OUT_NAME="OpenICM-${{ steps.meta.outputs.tag }}-Pi-${{ steps.meta.outputs.label }}.img"
           sudo bash scripts/customize_pi_image.sh "${{ matrix.variant }}" "$(pwd)" "/tmp/${OUT_NAME}"
-          mv "/tmp/${OUT_NAME}.xz" "./${OUT_NAME}.xz"
+          sudo mv "/tmp/${OUT_NAME}.xz" "./${OUT_NAME}.xz"
+          sudo chown "$USER:$USER" "./${OUT_NAME}.xz"
           sha256sum "${OUT_NAME}.xz" > "${OUT_NAME}.xz.sha256"
           ls -lh "${OUT_NAME}.xz" "${OUT_NAME}.xz.sha256"
 
