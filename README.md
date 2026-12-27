@@ -46,9 +46,22 @@ This automatically:
 
 ---
 
-## 2. Fresh Installation on Raspberry Pi OS or Regular Linux
+## 2. Fresh Installation on Raspberry Pi or Regular Linux
 
-If you are installing OpenICM on a **fresh Raspberry Pi** (Pi 3, Pi 4, Pi 5, Pi Zero 2 W) or any **regular Linux PC / Mini-PC / VM** (Debian, Ubuntu, Linux Mint, Armbian, etc.):
+### Easiest Option: Flash-and-Go Raspberry Pi SD Card Images (Zero Linux Commands!)
+On the **GitHub Releases** page, we provide **two ready-to-flash `.img.xz` SD card images** (compatible with Raspberry Pi 2, 3, Zero 2 W, 4, and 5):
+1. **`OpenICM-vX.Y.Z-Pi-Desktop.img.xz`** *(Desktop GUI — Recommended for touchscreens & former ICM users)*: Boots into the Raspberry Pi Desktop with a clickable **OpenICM Dashboard** icon right on the desktop (and also accessible over your network at `http://openicm.local:8080`).
+2. **`OpenICM-vX.Y.Z-Pi-Lite.img.xz`** *(Headless Lite — Lightweight, no GUI)*: Minimal RAM/CPU footprint for a Pi with no screen attached; access directly from your phone, tablet, or PC at `http://openicm.local:8080`.
+
+**How to Flash:**
+1. Download either `.img.xz` file from the **Releases** page.
+2. Open **Raspberry Pi Imager** → **Choose OS → Use custom** → select the `.img.xz` file.
+3. Click **Next → Edit Settings** to enter your Wi-Fi network, password, and username, then write to a microSD card (8 GB+ recommended).
+4. Insert the SD card into your Raspberry Pi, power on, wait ~60 seconds, and open **`http://openicm.local:8080`** (or double-click **OpenICM Dashboard** on the Pi's desktop!).
+
+---
+
+### Manual / Existing Linux Installation (Raspberry Pi OS, Ubuntu, Debian, Mint, etc.)
 
 ### Prerequisites
 - Python **3.8 or newer** (`python3`, `python3-venv`, `python3-pip`)

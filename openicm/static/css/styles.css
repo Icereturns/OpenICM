@@ -1191,6 +1191,14 @@ body.role-user #userMgmtCard { display: none !important; }
 .integrations-grid .save-integ-btn {
   margin-top: auto;
 }
+.update-grid > .detail-box {
+  display: flex;
+  flex-direction: column;
+}
+.update-grid .update-btn-row {
+  margin-top: auto;
+  padding-top: 10px;
+}
 
 /* Interactive History Metric Buttons & Temperature Toggles */
 .kpi-mini-btn {

@@ -1179,7 +1179,7 @@
             </div>
             <button class="btn btn-sm btn-secondary" onclick="loadUpdateStatus()">↻ Check Folder</button>
           </div>
-          <div class="two-col">
+          <div class="two-col update-grid">
             <div class="detail-box">
               <h3>Option 1: Update from Raspberry Pi Folder</h3>
               <p class="muted" style="margin:6px 0">
@@ -1188,7 +1188,7 @@
                 2. Click <strong>Apply Update from Folder</strong> below. OpenICM will back up the current version, apply the update, and restart automatically.
               </p>
               <div id="updateReadyNote" class="status-msg">Checking staging folder...</div>
-              <div class="btn-row mt-sm">
+              <div class="btn-row mt-sm update-btn-row">
                 <button class="btn btn-primary" onclick="applyStagedUpdate()">🔄 Apply Update from Folder</button>
               </div>
             </div>
@@ -1201,7 +1201,7 @@
               <div class="field">
                 <input type="file" id="updateZipFile" accept=".zip" class="touch-input" />
               </div>
-              <div class="btn-row mt-sm">
+              <div class="btn-row mt-sm update-btn-row">
                 <button class="btn btn-grid" onclick="uploadUpdateZip()">📦 Upload &amp; Apply .zip Update</button>
               </div>
             </div>
