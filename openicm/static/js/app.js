@@ -482,7 +482,7 @@ function getPvBarColor(pct) {
 }
 
 function renderDashboardInverterCards(tel) {
-  $('inverterCards').innerHTML = tel.inverters.map(inv => {
+  const invHtml = tel.inverters.map(inv => {
     const roleTag = inv.role === 'charger_only'
       ? '<span class="tag tag-grid-chg">CHARGER ONLY</span>'
       : inv.role === 'standalone'
@@ -508,6 +508,14 @@ function renderDashboardInverterCards(tel) {
     </div>
   `;
   }).join('');
+  const sponsorCardHtml = `
+    <div class="inv-card sponsor-card" aria-label="Reserved for future sponsor">
+      <div class="sponsor-card-inner">
+        <span>Reserved for future sponsor</span>
+      </div>
+    </div>
+  `;
+  $('inverterCards').innerHTML = invHtml + sponsorCardHtml;
 }
 
 function selectBmsPackChip(packId) {
@@ -556,9 +564,15 @@ function renderBmsPanel(bank) {
 
   const bms = packs.find(p => p.pack_id === selectedBmsPackId) || packs[0];
   $('bmsTitle').textContent = bms.name || `Battery ${bms.pack_id}`;
-  $('bmsSubtitle').textContent = bms.connected
-    ? `Driver: ${bms.driver} · Connected (${bms.cell_count || 0} cells)`
-    : `Driver: ${bms.driver} · Disconnected (${bms.last_error || 'Check port/wiring'})`;
+  const subEl = $('bmsSubtitle');
+  if (bms.connected) {
+    subEl.textContent = `Driver: ${bms.driver} · Connected (${bms.cell_count || 0} cells)`;
+    subEl.title = subEl.textContent;
+  } else {
+    const rawErr = String(bms.last_error || 'Check port/wiring');
+    subEl.textContent = `Driver: ${bms.driver} · Disconnected`;
+    subEl.title = `Driver: ${bms.driver} · Disconnected (${rawErr})`;
+  }
 
   $('bmsChgMos').textContent = `Charge MOS: ${bms.charge_mos_on ? 'ON' : 'OFF'}`;
   $('bmsDisMos').textContent = `Discharge MOS: ${bms.discharge_mos_on ? 'ON' : 'OFF'}`;

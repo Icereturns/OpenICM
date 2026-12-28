@@ -1,5 +1,16 @@
 # OpenICM Changelog
 
+## v1.6.2 (2026-12-28)
+### New Features & Stability Fixes
+- **True 1-Line Raspberry Pi Installer (`scripts/install_pi.sh`):** Updated `README.md` with a single copy-and-paste command (`curl -sSL https://raw.githubusercontent.com/Icereturns/OpenICM/main/scripts/install_pi.sh | bash`) that automatically downloads the latest OpenICM release from GitHub into `~/OpenICM`, creates `.venv`, configures USB & Pi Bluetooth (`dtparam=krnbt=on`), and starts OpenICM — no manual downloading or version-number editing required.
+- **Rock-Solid Multi-Pack Bluetooth BLE Polling:**
+  - Switched all BLE BMS packs to share one persistent serialized BLE asyncio event loop, eliminating the BlueZ/D-Bus `AccessDenied: Client tried to send a message other than Hello` error when cycling across 2–6+ packs.
+  - Holds the full last valid `BMSTelemetry` snapshot (SOC, Volts, Amps, mV cell spread, temps, MOSFETs) across brief transient BLE hiccups (up to 3 missed polls / 120s) so dashboard and BMS tiles never flash to `0`.
+  - Shortened `#bmsSubtitle` disconnect status (with full error in hover tooltip) so the **Charge MOS / Discharge MOS / Balance** pills never wrap onto a second line.
+- **Dashboard Sponsor Placeholder Tile:** Added a matching tile alongside the Dashboard inverter cards displaying *"Reserved for future sponsor"*.
+
+---
+
 ## v1.6.1 (2026-12-28)
 ### Improvements & Fixes
 - **Bluetooth BLE Scanner Polish:**

@@ -3,8 +3,58 @@ from __future__ import annotations
 import asyncio
 import logging
 import struct
+import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Coroutine, Dict, List, Optional, Tuple, TypeVar
+
+_T = TypeVar("_T")
+
+
+class _SharedBleLoop:
+    """
+    Single persistent asyncio event loop & serialization lock for all BLE BMS polls.
+    Prevents bleak/dbus-fast 'AccessDenied: Client tried to send a message other than Hello'
+    errors when polling multiple BLE battery packs back-to-back on Linux/BlueZ.
+    """
+
+    def __init__(self) -> None:
+        self._init_lock = threading.Lock()
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._thread: Optional[threading.Thread] = None
+        self._ble_lock: Optional[asyncio.Lock] = None
+
+    def _ensure_started(self) -> asyncio.AbstractEventLoop:
+        with self._init_lock:
+            if self._loop is None or self._loop.is_closed():
+                loop = asyncio.new_event_loop()
+                ready = threading.Event()
+
+                def _run() -> None:
+                    asyncio.set_event_loop(loop)
+                    self._ble_lock = asyncio.Lock()
+                    ready.set()
+                    loop.run_forever()
+
+                t = threading.Thread(target=_run, name="openicm-ble-loop", daemon=True)
+                t.start()
+                ready.wait(timeout=5.0)
+                self._loop = loop
+                self._thread = t
+            return self._loop
+
+    def run(self, coro: Coroutine[Any, Any, _T], timeout: float = 25.0) -> _T:
+        loop = self._ensure_started()
+
+        async def _serialized() -> _T:
+            assert self._ble_lock is not None
+            async with self._ble_lock:
+                return await coro
+
+        fut = asyncio.run_coroutine_threadsafe(_serialized(), loop)
+        return fut.result(timeout=timeout)
+
+
+_SHARED_BLE = _SharedBleLoop()
 
 from openicm.bms.base import BMSDriver, BMSTelemetry
 from openicm.drivers.base import AlarmItem
@@ -276,6 +326,8 @@ class BluetoothBMSDriver(BMSDriver):
         self.cell_count = int(cfg.get("cell_count", 16))
         self.poll_interval_sec = max(5.0, float(cfg.get("ble_poll_interval_sec", 15.0)))
         self._last_poll_mono: float = 0.0
+        self._last_success_mono: float = 0.0
+        self._consecutive_failures: int = 0
         self._cached_tel: Optional[BMSTelemetry] = None
         self.paused_until_mono: float = 0.0
 
@@ -472,14 +524,29 @@ class BluetoothBMSDriver(BMSDriver):
                 if self.protocol == "daly_ble"
                 else (self._poll_jbd_ble() if self.protocol == "jbd_ble" else self._poll_jk_ble())
             )
-            tel = asyncio.run(coro)
+            tel = _SHARED_BLE.run(coro, timeout=25.0)
             self._cached_tel = tel
+            self._last_success_mono = now
+            self._consecutive_failures = 0
             return tel
         except Exception as exc:
-            logger.warning("BLE BMS %s (%s) poll failed: %s", self.name, self.mac_address, exc)
+            self._consecutive_failures += 1
+            logger.warning(
+                "BLE BMS %s (%s) poll failed (#%d): %s",
+                self.name, self.mac_address, self._consecutive_failures, exc,
+            )
+            # Hold last valid readings across brief transient BLE hiccups (up to 3 misses / 120s)
+            # so dashboard & BMS tiles never flash to 0 between round-robin cycles.
+            if (
+                self._cached_tel is not None
+                and self._consecutive_failures <= 3
+                and (now - self._last_success_mono) < 120.0
+            ):
+                return self._cached_tel
+            short_err = str(exc).splitlines()[0][:80]
             return BMSTelemetry(
                 driver=self.driver_name,
                 name=self.name,
                 connected=False,
-                last_error=f"BLE error: {exc}",
+                last_error=short_err or "BLE connection timed out",
             )

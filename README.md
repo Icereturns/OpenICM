@@ -10,26 +10,18 @@
 
 If you already have a Raspberry Pi running legacy **Centurion Solar ICM**, follow these steps. Your original `~/ICM` folder and `ICMSolar.db` are **never modified or deleted**, and you can switch back at any time using **Emergency Revert**.
 
-### Step 1: Copy & Unzip OpenICM on Your Raspberry Pi
-Open a terminal on your Raspberry Pi (or SSH into it) and run:
+### Step 1: Run the One-Line Automatic Installer on Your Raspberry Pi
+Open a terminal on your Raspberry Pi (or SSH into it) and paste this **single command** — it automatically downloads the latest OpenICM release from GitHub into `~/OpenICM`, installs dependencies, sets up USB & Bluetooth permissions, and starts OpenICM:
 ```bash
-mkdir -p ~/OpenICM
-unzip OpenICM-v1.6.0-Release.zip -d ~/OpenICM
-cd ~/OpenICM
-chmod +x scripts/*.sh
-```
-
-### Step 2: Run the One-Click Installer
-```bash
-bash scripts/install_pi.sh
+curl -sSL https://raw.githubusercontent.com/Icereturns/OpenICM/main/scripts/install_pi.sh | bash
 ```
 This automatically:
+- Downloads & extracts the latest release into `~/OpenICM` (no manual zip downloading!)
 - Creates a self-contained Python virtual environment (`~/OpenICM/.venv`)
-- Grants USB serial/HID permissions (`dialout` / `plugdev`)
-- Installs the `openicm.service` background daemon and the `openicm-watchdog.service` auto-restart watchdog
-- Starts OpenICM on port **8080**
+- Grants USB serial/HID & built-in Raspberry Pi Bluetooth permissions (`dialout`, `plugdev`, `bluetooth`, `dtparam=krnbt=on`)
+- Installs & starts `openicm.service` and `openicm-watchdog.service` on port **8080**
 
-### Step 3: Migrate from Legacy ICM in the Web Interface
+### Step 2: Migrate from Legacy ICM in the Web Interface
 1. Open a browser on your PC, phone, tablet, or Pi and go to:
    ```
    http://<your-pi-ip>:8080
@@ -74,20 +66,17 @@ sudo apt update
 sudo apt install -y python3 python3-venv python3-pip unzip
 ```
 
-### Option A: Automated Install (Raspberry Pi OS & Debian/Ubuntu with systemd)
+### Option A: One-Line Automated Install (Raspberry Pi OS & Debian/Ubuntu with systemd)
 ```bash
-mkdir -p ~/OpenICM
-unzip OpenICM-v1.6.0-Release.zip -d ~/OpenICM
-cd ~/OpenICM
-chmod +x scripts/*.sh
-bash scripts/install_pi.sh
+curl -sSL https://raw.githubusercontent.com/Icereturns/OpenICM/main/scripts/install_pi.sh | bash
 ```
-OpenICM will start automatically and run on every boot at `http://<device-ip>:8080`.
+OpenICM automatically downloads the latest release into `~/OpenICM`, installs everything, and runs on every boot at `http://<device-ip>:8080`.
 
-### Option B: Manual Install (Any Linux Distribution)
+### Option B: Manual Offline Install (Any Linux Distribution)
+Download the latest `OpenICM-vX.Y.Z-Release.zip` from the Releases page, then run:
 ```bash
 mkdir -p ~/OpenICM
-unzip OpenICM-v1.6.0-Release.zip -d ~/OpenICM
+unzip ~/Downloads/OpenICM-*-Release.zip -d ~/OpenICM
 cd ~/OpenICM
 
 # 1. Create virtual environment & install dependencies
