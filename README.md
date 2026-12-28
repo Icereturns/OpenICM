@@ -14,7 +14,7 @@ If you already have a Raspberry Pi running legacy **Centurion Solar ICM**, follo
 Open a terminal on your Raspberry Pi (or SSH into it) and run:
 ```bash
 mkdir -p ~/OpenICM
-unzip OpenICM-v1.4.0-Release.zip -d ~/OpenICM
+unzip OpenICM-v1.6.0-Release.zip -d ~/OpenICM
 cd ~/OpenICM
 chmod +x scripts/*.sh
 ```
@@ -77,7 +77,7 @@ sudo apt install -y python3 python3-venv python3-pip unzip
 ### Option A: Automated Install (Raspberry Pi OS & Debian/Ubuntu with systemd)
 ```bash
 mkdir -p ~/OpenICM
-unzip OpenICM-v1.4.0-Release.zip -d ~/OpenICM
+unzip OpenICM-v1.6.0-Release.zip -d ~/OpenICM
 cd ~/OpenICM
 chmod +x scripts/*.sh
 bash scripts/install_pi.sh
@@ -87,7 +87,7 @@ OpenICM will start automatically and run on every boot at `http://<device-ip>:80
 ### Option B: Manual Install (Any Linux Distribution)
 ```bash
 mkdir -p ~/OpenICM
-unzip OpenICM-v1.4.0-Release.zip -d ~/OpenICM
+unzip OpenICM-v1.6.0-Release.zip -d ~/OpenICM
 cd ~/OpenICM
 
 # 1. Create virtual environment & install dependencies
@@ -108,18 +108,18 @@ uvicorn openicm.main:app --host 0.0.0.0 --port 8080
 2. Go to **Settings & Import**:
    - Click **Scan & Auto-Bind Serial #** (auto-detects your inverter protocol, probable model, and pins each unit by hardware serial number), **or** click any **Protocol Family** button (**PI30MAX**, **PI30**, **PI18**, **PI17**, **PI16**) to pick your exact inverter from the searchable model catalog.
    - Set your **Timezone** (automatic DST / BST ↔ GMT switching).
-   - *(Optional)* Add **1–16+ BMS packs** (Daly, JK BMS, Pylontech, Seplos/Pace, Victron VE.Direct), or use the built-in **Amber Capacity Used (Ah)** Coulomb counter on the **Battery & BMS** tab.
+   - *(Optional)* Add **1–16+ BMS packs** via **RS485/USB** (Daly, JK BMS, Pylontech, Seplos/Pace, Victron VE.Direct) or **Raspberry Pi Built-in Bluetooth BLE** (click **Scan Bluetooth BMSs** to discover nearby JK, Daly, or JBD/Overkill/LiTime packs), or use the built-in **Amber Capacity Used (Ah)** Coulomb counter on the **Battery & BMS** tab.
    - *(Optional)* Configure **Octopus Energy (UK)** or **Open Generic JSON API (Worldwide)** on the **Schedule & Tariffs** tab.
    - *(Optional)* Create **User Accounts** (**Administrator**, **Regular User**, **Viewer**) for wall-mounted house tablets or family access.
 
 ---
 
-## 3. Updating OpenICM Later (In-App Self-Updater)
+## 3. Updating OpenICM Later (One-Click GitHub OTA & .zip Self-Updater)
 
-When a new OpenICM `.zip` release comes out, you don't need to reinstall:
-1. Open **Settings & Import** → **Software Update**.
-2. Select the new `.zip` under **Option 2: Direct .zip Upload** and click **Upload & Apply .zip Update**.
-3. OpenICM automatically backs up the previous code, preserves your `data/` database and settings, and restarts cleanly.
+When a new OpenICM release comes out, you don't need to reinstall:
+1. **One-Click GitHub OTA (Online):** OpenICM automatically checks `Icereturns/OpenICM` for newer releases (staying silent if offline) and displays an **`⬆ Update vX.Y.Z`** pill in the top bar. Click it — or open **Settings & Import → Software Update → Option 3** — and click **Download & Install Latest**.
+2. **Direct `.zip` Upload (Offline / Manual):** Download any `OpenICM-vX.Y.Z-Release.zip` or `OpenICM-update.zip`, select it under **Option 2: Direct .zip Upload**, and click **Upload & Apply .zip Update**.
+3. OpenICM automatically backs up the previous code, preserves your `data/` database and settings, installs any new Python packages, and restarts cleanly.
 
 ---
 
@@ -131,7 +131,7 @@ When a new OpenICM `.zip` release comes out, you don't need to reinstall:
   - **PI18:** InfiniSolar V / V II / V IV, MPP Solar MPI Hybrid / LVX6048, EASun iGrid SV, FSP PowerManager Hybrid
   - **PI17:** InfiniSolar 10kW / 15kW 3-Phase, InfiniSolar E / Super / Plus, MPP Solar MPI 10K/15K
   - **PI16:** InfiniSolar 3kW Plus / 10kW Classic, Voltronic Sunny Classic Hybrid
-- **BMS Protocols:** Daly BMS, JK BMS, Pylontech, Seplos / Pace / Narada / Shoto, Victron BMV / SmartShunt (VE.Direct)
+- **BMS Protocols:** Daly BMS (RS485/UART & **Bluetooth BLE**), JK BMS (RS485/UART & **Bluetooth BLE**), JBD / Overkill Solar / Xiaoxiang / LiTime / Redodo (**Bluetooth BLE**), Pylontech (RS232), Seplos / Pace / Narada / Shoto (RS485), Victron BMV / SmartShunt (VE.Direct)
 - **Integrations:** Octopus Energy API (UK), Generic JSON Tariff API (Worldwide), MQTT (with Home Assistant Auto-Discovery & legacy ICM topic compatibility), EmonCMS
 
 ---

@@ -16,6 +16,7 @@ DEFAULT_SETTINGS = {
         "site_name": "My Solar System",
         "timezone": "auto",  # "auto" (OS timezone with automatic DST) or IANA name e.g. "Europe/London"
         "language": "en",  # UI language code (30 supported languages)
+        "github_repo": "Icereturns/OpenICM",  # Repository checked for One-Click OTA updates
         "currency_symbol": "£",
         "tariff_unit": "p/kWh",
         "pv_capacity_w": 6000,

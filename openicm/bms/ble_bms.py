@@ -1,0 +1,456 @@
+from __future__ import annotations
+
+import asyncio
+import logging
+import struct
+import time
+from typing import Any, Dict, List, Optional, Tuple
+
+from openicm.bms.base import BMSDriver, BMSTelemetry
+from openicm.drivers.base import AlarmItem
+from openicm.bms.daly import (
+    build_daly_request,
+    parse_daly_90,
+    parse_daly_93,
+    parse_daly_95_frames,
+    parse_daly_98_alarms,
+    validate_daly_frame,
+)
+
+logger = logging.getLogger("openicm.bms.ble")
+
+try:
+    from bleak import BleakClient, BleakScanner
+    BLEAK_AVAILABLE = True
+except ImportError:
+    BleakClient = None  # type: ignore
+    BleakScanner = None  # type: ignore
+    BLEAK_AVAILABLE = False
+
+
+# Known BLE GATT Service & Characteristic UUIDs for popular solar BMS modules
+JK_SERVICE_UUID = "0000ffe0-0000-1000-8000-00805f9b34fb"
+JK_CHAR_UUID = "0000ffe1-0000-1000-8000-00805f9b34fb"
+
+DALY_SERVICE_UUID = "0000fff0-0000-1000-8000-00805f9b34fb"
+DALY_NOTIFY_UUID = "0000fff1-0000-1000-8000-00805f9b34fb"
+DALY_WRITE_UUID = "0000fff2-0000-1000-8000-00805f9b34fb"
+
+JBD_SERVICE_UUID = "0000ff00-0000-1000-8000-00805f9b34fb"
+JBD_NOTIFY_UUID = "0000ff01-0000-1000-8000-00805f9b34fb"
+JBD_WRITE_UUID = "0000ff02-0000-1000-8000-00805f9b34fb"
+
+# JK BLE request frame: Request Cell Info (0x96)
+JK_BLE_REQ_CELL_INFO = bytes([
+    0xAA, 0x55, 0x90, 0xEB, 0x96, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x10,
+])
+
+
+def guess_ble_driver_from_name(name: str) -> str:
+    """Guess the most likely OpenICM BLE BMS driver from a Bluetooth device advertisement name."""
+    n = (name or "").strip().upper()
+    if n.startswith("JK-") or n.startswith("JK_") or "JIKONG" in n:
+        return "jk_ble"
+    if n.startswith("DL-") or "DALY" in n:
+        return "daly_ble"
+    if any(k in n for k in ("XIAOXIANG", "JBD", "OVERKILL", "LLT", "SP16S", "SP20S")):
+        return "jbd_ble"
+    if any(k in n for k in ("LITIME", "REDODO", "POWERQUEEN", "SOK", "ANT-BMS", "SEPLOS")):
+        return "jbd_ble"
+    return "jk_ble"
+
+
+def parse_jk_ble_cell_info(frame: bytes) -> Dict[str, Any]:
+    """
+    Parse a 300-byte JK BMS BLE Cell Info frame (header 55 AA EB 90 02 ...).
+    Extracts up to 24 cell voltages (mV -> V), pack voltage, current, SOC,
+    remaining/nominal Ah, cycle count, temperatures, MOSFET states & balancing.
+    """
+    hdr = b"\x55\xaa\xeb\x90\x02"
+    pos = frame.find(hdr)
+    if pos == -1 or len(frame) - pos < 190:
+        raise ValueError("Incomplete JK BLE Cell Info frame")
+    f = frame[pos:]
+
+    # Cell voltages start at byte 6: up to 24 uint16 LE values in mV
+    cells: List[float] = []
+    for i in range(24):
+        mv = struct.unpack_from("<H", f, 6 + i * 2)[0]
+        if 1500 <= mv <= 4600:
+            cells.append(round(mv / 1000.0, 4))
+
+    # Standard JK BLE v11/v14 offsets (little-endian)
+    pack_v = struct.unpack_from("<I", f, 150)[0] / 1000.0 if len(f) > 154 else 0.0
+    pack_i = struct.unpack_from("<i", f, 158)[0] / 1000.0 if len(f) > 162 else 0.0
+    mos_temp = struct.unpack_from("<h", f, 144)[0] / 10.0 if len(f) > 146 else 0.0
+    t1 = struct.unpack_from("<h", f, 162)[0] / 10.0 if len(f) > 164 else 0.0
+    t2 = struct.unpack_from("<h", f, 164)[0] / 10.0 if len(f) > 166 else 0.0
+    bal_curr = struct.unpack_from("<h", f, 170)[0] / 1000.0 if len(f) > 172 else 0.0
+    soc = float(f[173]) if len(f) > 173 else 0.0
+    rem_ah = struct.unpack_from("<I", f, 174)[0] / 1000.0 if len(f) > 178 else 0.0
+    cap_ah = struct.unpack_from("<I", f, 178)[0] / 1000.0 if len(f) > 182 else 0.0
+    cycles = struct.unpack_from("<I", f, 182)[0] if len(f) > 186 else 0
+    chg_mos = bool(f[198]) if len(f) > 198 else True
+    dis_mos = bool(f[199]) if len(f) > 199 else True
+
+    temps = [round(t, 1) for t in (t1, t2) if -40.0 < t < 120.0]
+    return {
+        "cell_voltages": cells,
+        "pack_voltage": round(pack_v, 2) if pack_v > 1.0 else round(sum(cells), 2),
+        "pack_current": round(pack_i, 2),
+        "soc": max(0.0, min(100.0, soc)),
+        "remaining_ah": round(rem_ah, 1),
+        "capacity_ah": round(cap_ah, 1),
+        "cycles": int(cycles),
+        "mos_temp_c": round(mos_temp, 1),
+        "temperatures_c": temps,
+        "charge_mos_on": chg_mos,
+        "discharge_mos_on": dis_mos,
+        "balancing": abs(bal_curr) > 0.05,
+    }
+
+
+def parse_jbd_basic_info(frame: bytes) -> Dict[str, Any]:
+    """
+    Parse JBD / Xiaoxiang / Overkill Solar BLE 0x03 Basic Info response:
+    DD 03 00 <len> <total_v:u16/100> <curr:i16/100> <rem_ah:u16/100> <cap_ah:u16/100>
+    <cycles:u16> <prod_date:u16> <bal_lo:u16> <bal_hi:u16> <prot:u16> <ver:u8>
+    <soc:u8> <mos:u8> <cell_cnt:u8> <ntc_cnt:u8> <ntc_0:u16 ...>
+    """
+    pos = frame.find(b"\xdd\x03\x00")
+    if pos == -1 or len(frame) - pos < 27:
+        raise ValueError("Incomplete JBD Basic Info frame")
+    f = frame[pos:]
+    length = f[3]
+    payload = f[4 : 4 + length]
+    if len(payload) < 23:
+        raise ValueError("Short JBD Basic Info payload")
+
+    pack_v = struct.unpack_from(">H", payload, 0)[0] / 100.0
+    pack_i = struct.unpack_from(">h", payload, 2)[0] / 100.0
+    rem_ah = struct.unpack_from(">H", payload, 4)[0] / 100.0
+    cap_ah = struct.unpack_from(">H", payload, 6)[0] / 100.0
+    cycles = struct.unpack_from(">H", payload, 8)[0]
+    bal_lo = struct.unpack_from(">H", payload, 12)[0]
+    bal_hi = struct.unpack_from(">H", payload, 14)[0]
+    prot_bits = struct.unpack_from(">H", payload, 16)[0]
+    soc = float(payload[19])
+    mos = payload[20]
+    ntc_cnt = payload[22]
+
+    temps: List[float] = []
+    for i in range(min(ntc_cnt, 6)):
+        off = 23 + i * 2
+        if off + 2 <= len(payload):
+            raw_k = struct.unpack_from(">H", payload, off)[0]
+            c = round((raw_k - 2731) / 10.0, 1)
+            if -40.0 < c < 120.0:
+                temps.append(c)
+
+    alarms: List[AlarmItem] = []
+    prot_names = [
+        ("JBD_COV", "fault", "Cell Over-Voltage"),
+        ("JBD_CUV", "fault", "Cell Under-Voltage"),
+        ("JBD_POV", "fault", "Pack Over-Voltage"),
+        ("JBD_PUV", "fault", "Pack Under-Voltage"),
+        ("JBD_COT", "fault", "Charge Over-Temp"),
+        ("JBD_CUT", "warning", "Charge Under-Temp"),
+        ("JBD_DOT", "fault", "Discharge Over-Temp"),
+        ("JBD_DUT", "warning", "Discharge Under-Temp"),
+        ("JBD_COC", "fault", "Charge Over-Current"),
+        ("JBD_DOC", "fault", "Discharge Over-Current"),
+        ("JBD_SC", "fault", "Short Circuit"),
+    ]
+    for bit_idx, (code, sev, desc) in enumerate(prot_names):
+        if prot_bits & (1 << bit_idx):
+            alarms.append(AlarmItem(code=code, severity=sev, description=desc))
+
+    return {
+        "pack_voltage": round(pack_v, 2),
+        "pack_current": round(pack_i, 2),
+        "remaining_ah": round(rem_ah, 1),
+        "capacity_ah": round(cap_ah, 1),
+        "cycles": int(cycles),
+        "soc": max(0.0, min(100.0, soc)),
+        "charge_mos_on": bool(mos & 0x01),
+        "discharge_mos_on": bool(mos & 0x02),
+        "balancing": (bal_lo | bal_hi) != 0,
+        "temperatures_c": temps,
+        "mos_temp_c": temps[0] if temps else 0.0,
+        "alarms": alarms,
+    }
+
+
+def parse_jbd_cells(frame: bytes) -> List[float]:
+    """Parse JBD / Xiaoxiang BLE 0x04 Cell Voltages response (DD 04 00 <len> <c1:u16 mV>...)."""
+    pos = frame.find(b"\xdd\x04\x00")
+    if pos == -1 or len(frame) - pos < 6:
+        return []
+    f = frame[pos:]
+    length = f[3]
+    payload = f[4 : 4 + length]
+    cells: List[float] = []
+    for i in range(0, len(payload) - 1, 2):
+        mv = struct.unpack_from(">H", payload, i)[0]
+        if 1500 <= mv <= 4600:
+            cells.append(round(mv / 1000.0, 4))
+    return cells
+
+
+async def scan_ble_bms_devices(timeout: float = 5.0) -> List[Dict[str, Any]]:
+    """Scan nearby Bluetooth Low Energy devices and highlight likely BMS packs."""
+    if not BLEAK_AVAILABLE:
+        raise RuntimeError("Bluetooth BLE library 'bleak' is not installed (run: pip install bleak)")
+    found = await BleakScanner.discover(timeout=timeout, return_adv=True)
+    results: List[Dict[str, Any]] = []
+    for addr, (dev, adv) in found.items():
+        name = (dev.name or adv.local_name or "").strip()
+        uuids = [u.lower() for u in (adv.service_uuids or [])]
+        is_likely_bms = (
+            any(u in uuids for u in (JK_SERVICE_UUID, DALY_SERVICE_UUID, JBD_SERVICE_UUID))
+            or any(
+                k in name.upper()
+                for k in ("JK-", "JK_", "JIKONG", "DALY", "DL-", "BMS", "JBD", "XIAOXIANG", "OVERKILL", "LITIME", "REDODO", "POWERQUEEN", "SEPLOS", "SOK", "ANT")
+            )
+        )
+        if not name and not is_likely_bms:
+            continue
+        results.append({
+            "address": addr,
+            "name": name or f"BLE Device ({addr[-5:]})",
+            "rssi": int(adv.rssi) if adv.rssi is not None else -100,
+            "likely_bms": is_likely_bms,
+            "suggested_driver": guess_ble_driver_from_name(name),
+        })
+    results.sort(key=lambda x: (not x["likely_bms"], -x["rssi"]))
+    return results
+
+
+class BluetoothBMSDriver(BMSDriver):
+    """
+    Round-Robin Bluetooth Low Energy (BLE) BMS driver for Raspberry Pi & Linux.
+    Connects -> reads cell/pack telemetry -> immediately disconnects so:
+      1. The user's phone BMS app can still connect between polls, AND
+      2. A single Pi 4B can cleanly monitor 6+ Bluetooth battery packs without
+         exceeding BLE simultaneous-connection limits.
+    """
+
+    def __init__(self, cfg: Dict[str, Any], protocol: str = "jk_ble"):
+        self.cfg = cfg
+        self.protocol = protocol.lower()
+        self.driver_name = self.protocol
+        self.mac_address = str(cfg.get("port") or cfg.get("ble_address") or "").strip()
+        self.name = str(cfg.get("name") or f"BLE BMS ({self.mac_address[-5:] or 'Unset'})")
+        self.capacity_ah = float(cfg.get("capacity_ah", 280.0))
+        self.cell_count = int(cfg.get("cell_count", 16))
+        self.poll_interval_sec = max(5.0, float(cfg.get("ble_poll_interval_sec", 15.0)))
+        self._last_poll_mono: float = 0.0
+        self._cached_tel: Optional[BMSTelemetry] = None
+        self.paused_until_mono: float = 0.0
+
+    def connect(self) -> None:
+        # Round-robin driver connects on-demand during poll() and immediately releases
+        pass
+
+    def disconnect(self) -> None:
+        pass
+
+    def pause(self, seconds: float) -> None:
+        self.paused_until_mono = time.monotonic() + max(0.0, seconds)
+
+    def resume(self) -> None:
+        self.paused_until_mono = 0.0
+        self._last_poll_mono = 0.0
+
+    def is_paused(self) -> bool:
+        return time.monotonic() < self.paused_until_mono
+
+    def pause_remaining_seconds(self) -> int:
+        rem = self.paused_until_mono - time.monotonic()
+        return max(0, int(rem))
+
+    async def _poll_jk_ble(self) -> BMSTelemetry:
+        buf = bytearray()
+        done_ev = asyncio.Event()
+
+        def _on_notify(_sender: Any, data: bytearray) -> None:
+            buf.extend(data)
+            pos = buf.find(b"\x55\xaa\xeb\x90\x02")
+            if pos != -1 and len(buf) - pos >= 210:
+                done_ev.set()
+
+        async with BleakClient(self.mac_address, timeout=8.0) as client:
+            await client.start_notify(JK_CHAR_UUID, _on_notify)
+            await client.write_gatt_char(JK_CHAR_UUID, JK_BLE_REQ_CELL_INFO, response=False)
+            try:
+                await asyncio.wait_for(done_ev.wait(), timeout=4.0)
+            except asyncio.TimeoutError:
+                pass
+            await client.stop_notify(JK_CHAR_UUID)
+
+        parsed = parse_jk_ble_cell_info(bytes(buf))
+        tel = BMSTelemetry(
+            driver=self.driver_name,
+            name=self.name,
+            connected=True,
+            pack_voltage=parsed["pack_voltage"],
+            pack_current=parsed["pack_current"],
+            soc=parsed["soc"],
+            remaining_ah=parsed["remaining_ah"],
+            capacity_ah=parsed["capacity_ah"] or self.capacity_ah,
+            cycles=parsed["cycles"],
+            charge_mos_on=parsed["charge_mos_on"],
+            discharge_mos_on=parsed["discharge_mos_on"],
+            balancing=parsed["balancing"],
+            mos_temp_c=parsed["mos_temp_c"],
+            temperatures_c=parsed["temperatures_c"],
+            cell_voltages=parsed["cell_voltages"],
+        )
+        return tel
+
+    async def _poll_daly_ble(self) -> BMSTelemetry:
+        frames: List[bytes] = []
+
+        def _on_notify(_sender: Any, data: bytearray) -> None:
+            raw = bytes(data)
+            for i in range(0, len(raw), 13):
+                chunk = raw[i : i + 13]
+                if len(chunk) == 13 and chunk[0] == 0xA5:
+                    frames.append(chunk)
+
+        async with BleakClient(self.mac_address, timeout=8.0) as client:
+            await client.start_notify(DALY_NOTIFY_UUID, _on_notify)
+            for cmd in (0x90, 0x93, 0x95, 0x96, 0x98):
+                await client.write_gatt_char(DALY_WRITE_UUID, build_daly_request(cmd), response=False)
+                await asyncio.sleep(0.25)
+            await asyncio.sleep(0.3)
+            await client.stop_notify(DALY_NOTIFY_UUID)
+
+        tel = BMSTelemetry(driver=self.driver_name, name=self.name, connected=False, capacity_ah=self.capacity_ah)
+        cell_data_frames: List[bytes] = []
+        for fr in frames:
+            validated = validate_daly_frame(fr)
+            if not validated:
+                continue
+            cmd, payload = validated
+            if cmd == 0x90:
+                soc_d = parse_daly_90(payload)
+                tel.connected = True
+                tel.pack_voltage = soc_d["pack_voltage"]
+                tel.pack_current = soc_d["pack_current"]
+                tel.soc = soc_d["soc"]
+            elif cmd == 0x93:
+                mos_d = parse_daly_93(payload)
+                tel.charge_mos_on = mos_d["charge_mos_on"]
+                tel.discharge_mos_on = mos_d["discharge_mos_on"]
+                tel.remaining_ah = mos_d["remaining_ah"]
+            elif cmd == 0x95:
+                cell_data_frames.append(payload)
+            elif cmd == 0x96:
+                temps = [round(float(b - 40), 1) for b in payload[1:] if 0 < b < 180]
+                if temps:
+                    tel.temperatures_c = temps
+                    tel.mos_temp_c = temps[0]
+            elif cmd == 0x98:
+                tel.alarms = parse_daly_98_alarms(payload)
+        if cell_data_frames:
+            tel.cell_voltages = parse_daly_95_frames(cell_data_frames, self.cell_count)
+        return tel
+
+    async def _poll_jbd_ble(self) -> BMSTelemetry:
+        buf = bytearray()
+
+        def _on_notify(_sender: Any, data: bytearray) -> None:
+            buf.extend(data)
+
+        req_basic = bytes([0xDD, 0xA5, 0x03, 0x00, 0xFF, 0xFD, 0x77])
+        req_cells = bytes([0xDD, 0xA5, 0x04, 0x00, 0xFF, 0xFC, 0x77])
+
+        async with BleakClient(self.mac_address, timeout=8.0) as client:
+            await client.start_notify(JBD_NOTIFY_UUID, _on_notify)
+            await client.write_gatt_char(JBD_WRITE_UUID, req_basic, response=False)
+            await asyncio.sleep(0.5)
+            await client.write_gatt_char(JBD_WRITE_UUID, req_cells, response=False)
+            await asyncio.sleep(0.5)
+            await client.stop_notify(JBD_NOTIFY_UUID)
+
+        raw = bytes(buf)
+        basic = parse_jbd_basic_info(raw)
+        cells = parse_jbd_cells(raw)
+        tel = BMSTelemetry(
+            driver=self.driver_name,
+            name=self.name,
+            connected=True,
+            pack_voltage=basic["pack_voltage"],
+            pack_current=basic["pack_current"],
+            soc=basic["soc"],
+            remaining_ah=basic["remaining_ah"],
+            capacity_ah=basic["capacity_ah"] or self.capacity_ah,
+            cycles=basic["cycles"],
+            charge_mos_on=basic["charge_mos_on"],
+            discharge_mos_on=basic["discharge_mos_on"],
+            balancing=basic["balancing"],
+            mos_temp_c=basic["mos_temp_c"],
+            temperatures_c=basic["temperatures_c"],
+            cell_voltages=cells,
+            alarms=basic["alarms"],
+        )
+        return tel
+
+    def poll(
+        self,
+        inverter_batt_v: float = 52.0,
+        inverter_batt_a: float = 0.0,
+        inverter_soc: float = 75.0,
+    ) -> BMSTelemetry:
+        now = time.monotonic()
+        if not BLEAK_AVAILABLE:
+            return BMSTelemetry(
+                driver=self.driver_name,
+                name=self.name,
+                connected=False,
+                last_error="Bluetooth BLE library 'bleak' not installed (pip install bleak)",
+            )
+        if not self.mac_address:
+            return BMSTelemetry(
+                driver=self.driver_name,
+                name=self.name,
+                connected=False,
+                last_error="No Bluetooth MAC address set — click Scan Bluetooth BMSs in Settings",
+            )
+        if now < self.paused_until_mono:
+            rem = int(self.paused_until_mono - now)
+            if self._cached_tel:
+                out = self._cached_tel
+                out.last_error = f"Bluetooth paused for phone app ({rem}s remaining)"
+                return out
+            return BMSTelemetry(
+                driver=self.driver_name,
+                name=self.name,
+                connected=False,
+                last_error=f"Bluetooth paused for phone app ({rem}s remaining)",
+            )
+        # Round-robin rate limit: return cached reading between BLE connect cycles so battery stays free!
+        if self._cached_tel is not None and (now - self._last_poll_mono) < self.poll_interval_sec:
+            return self._cached_tel
+
+        self._last_poll_mono = now
+        try:
+            coro = (
+                self._poll_daly_ble()
+                if self.protocol == "daly_ble"
+                else (self._poll_jbd_ble() if self.protocol == "jbd_ble" else self._poll_jk_ble())
+            )
+            tel = asyncio.run(coro)
+            self._cached_tel = tel
+            return tel
+        except Exception as exc:
+            logger.warning("BLE BMS %s (%s) poll failed: %s", self.name, self.mac_address, exc)
+            return BMSTelemetry(
+                driver=self.driver_name,
+                name=self.name,
+                connected=False,
+                last_error=f"BLE error: {exc}",
+            )

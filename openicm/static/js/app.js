@@ -22,9 +22,8 @@ let tempToggles = { inv: true, pi: true, batt: true };
 let tempInvMode = 'avg';
 let selectedAutoMode = 'scheduled';
 let _historyLoadSeq = 0;
-let _battMetaPrimary = 'Idle';
-let _battMetaSecondary = '';
-let _battMetaShowAlt = false;
+let _battMetaStates = ['Idle'];
+let _battMetaIdx = 0;
 let _battMetaFadeTimer = null;
 let trendHours = Math.max(1, Math.min(24, parseInt(localStorage.getItem('openicm_trend_hours') || '24', 10) || 24));
 let livePanOffsetHrs = 0; // 0 = pinned to latest; >0 = hours back from latest end
@@ -244,6 +243,8 @@ function renderStatus(data) {
   }
   const tzAbbr = data.timezone_abbr ? ` ${data.timezone_abbr}` : '';
   $('pillClock').textContent = `${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}${tzAbbr}`;
+  renderBleStatus(data.ble_status);
+  renderGithubUpdateBanner(data.github_update);
 
   const tel = data.telemetry;
   if (!tel) return;
@@ -315,9 +316,9 @@ function renderStatus(data) {
   const battState = tel.total_battery_w > 40 ? 'Charging' : tel.total_battery_w < -40 ? 'Discharging' : 'Idle';
 
   // Breathing Battery Status Indicator:
-  // Alternates "Discharging" <-> "XXX Ah remaining" and "Charging" <-> "XXX Ah to go"
-  // ONLY when backed by calculated/learned Ah (Amber, calibrated) or live RS485 BMS (Green).
-  let altText = '';
+  // Alternates "Discharging" <-> "XXX Ah remaining" (and "Learning" while Auto/Hybrid is still learning)
+  // and "Charging" <-> "XXX Ah to go" (and "Learning" while still learning).
+  // ONLY active when backed by calculated/learned Ah (Amber) or live RS485/BLE BMS (Green).
   const socInfo = data.soc_method || {};
   const bmsBank = data.bms || latestBms;
   let remAh = null;
@@ -329,18 +330,22 @@ function renderStatus(data) {
     remAh = Number(socInfo.remaining_ah || 0);
     capAh = Number(socInfo.effective_capacity_ah || 0);
   }
+  const states = [battState];
   if (remAh !== null && capAh !== null) {
     if (battState === 'Discharging') {
-      altText = `${Math.max(0, Math.round(remAh))} Ah remaining`;
+      states.push(`${Math.max(0, Math.round(remAh))} Ah remaining`);
     } else if (battState === 'Charging') {
-      altText = `${Math.max(0, Math.round(capAh - remAh))} Ah to go`;
+      states.push(`${Math.max(0, Math.round(capAh - remAh))} Ah to go`);
     }
   }
-  _battMetaPrimary = battState;
-  _battMetaSecondary = altText;
+  if (socInfo.is_learning) {
+    states.push('Learning');
+  }
+  _battMetaStates = states;
+  if (_battMetaIdx >= _battMetaStates.length) _battMetaIdx = 0;
   const metaEl = $('kpiBattMeta');
   if (metaEl && !metaEl.classList.contains('meta-fade-out')) {
-    metaEl.textContent = (_battMetaShowAlt && _battMetaSecondary) ? _battMetaSecondary : _battMetaPrimary;
+    metaEl.textContent = _battMetaStates[_battMetaIdx] || battState;
   }
   $('kpiBattV').textContent = `${tel.battery_voltage.toFixed(1)} V`;
   $('kpiBattA').textContent = `${tel.battery_amps > 0 ? '+' : ''}${tel.battery_amps.toFixed(1)} A`;
@@ -2332,8 +2337,10 @@ async function loadSettings() {
     $('emonKey').value = em.api_key || '';
     $('emonNode').value = em.node || 'OpenICM';
 
+    if ($('setGithubRepo')) $('setGithubRepo').value = sys.github_repo || 'Icereturns/OpenICM';
     loadPiMigrationStatus();
     loadUpdateStatus();
+    loadGithubUpdateStatus();
   } catch (e) { console.error(e); }
 }
 
@@ -2604,8 +2611,15 @@ const BMS_DEFAULT_BAUD = {
   pylontech: 115200,
   victron_vedirect: 19200,
   seplos_pace: 19200,
+  jk_ble: 0,
+  daly_ble: 0,
+  jbd_ble: 0,
   simulator: 9600,
 };
+
+function isBleBmsDriver(drv) {
+  return drv === 'jk_ble' || drv === 'daly_ble' || drv === 'jbd_ble';
+}
 
 function moveBmsPackRow(idx, delta) {
   const target = idx + delta;
@@ -2631,7 +2645,9 @@ function renderBmsPackRows() {
     $('bmsPackRows').innerHTML = '<div class="muted">No BMS packs configured (using inverter battery estimate). Click "+ Add Battery" to add packs.</div>';
     return;
   }
-  $('bmsPackRows').innerHTML = bmsPacksConfig.map((p, idx) => `
+  $('bmsPackRows').innerHTML = bmsPacksConfig.map((p, idx) => {
+    const isBle = isBleBmsDriver(p.driver);
+    return `
     <div class="bms-pack-row">
       <div class="reorder-btns">
         <strong>B${idx + 1}</strong>
@@ -2640,20 +2656,266 @@ function renderBmsPackRows() {
       </div>
       <input type="text" class="touch-input" value="${p.name}" onchange="bmsPacksConfig[${idx}].name = this.value" placeholder="Battery ${idx + 1}" title="Pack Name" />
       <select class="touch-input" onchange="onBmsPackDriverChange(${idx}, this.value)" title="BMS Protocol">
-        <option value="daly" ${p.driver === 'daly' ? 'selected' : ''}>Daly BMS</option>
-        <option value="jk_bms" ${p.driver === 'jk_bms' ? 'selected' : ''}>JK BMS</option>
-        <option value="pylontech" ${p.driver === 'pylontech' ? 'selected' : ''}>Pylontech</option>
+        <option value="daly" ${p.driver === 'daly' ? 'selected' : ''}>Daly BMS (RS485/UART)</option>
+        <option value="jk_bms" ${p.driver === 'jk_bms' ? 'selected' : ''}>JK BMS (RS485/UART)</option>
+        <option value="jk_ble" ${p.driver === 'jk_ble' ? 'selected' : ''}>JK BMS (Bluetooth BLE)</option>
+        <option value="daly_ble" ${p.driver === 'daly_ble' ? 'selected' : ''}>Daly BMS (Bluetooth BLE)</option>
+        <option value="jbd_ble" ${p.driver === 'jbd_ble' ? 'selected' : ''}>JBD / Overkill / LiTime (Bluetooth BLE)</option>
+        <option value="pylontech" ${p.driver === 'pylontech' ? 'selected' : ''}>Pylontech (RS232)</option>
         <option value="victron_vedirect" ${p.driver === 'victron_vedirect' ? 'selected' : ''}>Victron BMV/Shunt</option>
         <option value="seplos_pace" ${p.driver === 'seplos_pace' ? 'selected' : ''}>Seplos/Pace/Narada</option>
       </select>
-      <input type="text" class="touch-input" value="${p.port}" onchange="bmsPacksConfig[${idx}].port = this.value" placeholder="/dev/ttyUSB${idx + 2}" title="Serial Port" />
-      <input type="number" class="touch-input" value="${p.baudrate}" onchange="bmsPacksConfig[${idx}].baudrate = parseInt(this.value,10)||9600" title="Baud Rate" />
+      <input type="text" class="touch-input" value="${p.port}" onchange="bmsPacksConfig[${idx}].port = this.value" placeholder="${isBle ? 'AA:BB:CC:DD:EE:FF' : '/dev/ttyUSB' + (idx + 2)}" title="${isBle ? 'Bluetooth MAC Address' : 'Serial Port'}" />
+      <input type="number" class="touch-input" value="${isBle ? 0 : p.baudrate}" ${isBle ? 'disabled style="opacity:0.45;"' : ''} onchange="bmsPacksConfig[${idx}].baudrate = parseInt(this.value,10)||9600" title="${isBle ? 'Not used for Bluetooth BLE' : 'Baud Rate'}" />
       <input type="number" class="touch-input" value="${p.cell_count}" min="4" max="32" onchange="bmsPacksConfig[${idx}].cell_count = parseInt(this.value,10)||16" title="Cells (e.g. 16)" />
       <input type="number" class="touch-input" value="${p.capacity_ah}" onchange="bmsPacksConfig[${idx}].capacity_ah = parseFloat(this.value)||280; renderBmsPackRows();" title="Capacity (Ah)" />
-      <input type="number" class="touch-input" value="${p.address}" min="0" max="15" onchange="bmsPacksConfig[${idx}].address = parseInt(this.value,10)||0" title="RS485 Addr" />
+      <input type="number" class="touch-input" value="${isBle ? 0 : p.address}" min="0" max="15" ${isBle ? 'disabled style="opacity:0.45;"' : ''} onchange="bmsPacksConfig[${idx}].address = parseInt(this.value,10)||0" title="${isBle ? 'Not used for Bluetooth BLE' : 'RS485 Addr'}" />
       <button class="btn btn-sm btn-danger" onclick="removeBmsPackRow(${idx})">✕</button>
     </div>
-  `).join('');
+  `;
+  }).join('');
+}
+
+// ---------- Bluetooth BLE BMS Scanner & Pause/Resume ----------
+function renderBleStatus(ble) {
+  const bar = $('bleControlBar');
+  if (!bar) return;
+  if (!ble || !ble.ble_pack_count) {
+    bar.classList.add('hidden');
+    return;
+  }
+  bar.classList.remove('hidden');
+  const pill = $('bleStatusPill');
+  const statusEl = $('bleControlStatus');
+  const btnPause = $('btnPauseBle');
+  const btnResume = $('btnResumeBle');
+  if (!ble.bleak_available) {
+    if (pill) pill.textContent = 'BLE Library Missing';
+    if (statusEl) statusEl.textContent = 'Install bleak (pip install bleak) & BlueZ on Raspberry Pi to enable Bluetooth BMS polling.';
+    return;
+  }
+  if (ble.paused) {
+    const mins = Math.floor((ble.pause_remaining_sec || 0) / 60);
+    const secs = (ble.pause_remaining_sec || 0) % 60;
+    if (pill) { pill.textContent = `Paused (${mins}m ${String(secs).padStart(2, '0')}s)`; pill.classList.add('pill-disabled'); }
+    if (statusEl) statusEl.textContent = 'Bluetooth BMS polling is paused — your phone BMS app can now connect freely.';
+    if (btnPause) btnPause.classList.add('hidden');
+    if (btnResume) btnResume.classList.remove('hidden');
+  } else {
+    if (pill) { pill.textContent = `Active (${ble.ble_pack_count} BLE Pack${ble.ble_pack_count === 1 ? '' : 's'})`; pill.classList.remove('pill-disabled'); }
+    if (statusEl) statusEl.textContent = 'Round-robin connect → read → disconnect polling active. Tap Pause before opening your phone BMS app.';
+    if (btnPause) btnPause.classList.remove('hidden');
+    if (btnResume) btnResume.classList.add('hidden');
+  }
+}
+
+async function pauseBlePolling(minutes = 5) {
+  try {
+    const res = await api(`/api/bms/ble-pause?minutes=${minutes}`, { method: 'POST' });
+    renderBleStatus(res);
+    showToast(`Bluetooth BMS paused for ${minutes} minutes — phone app can connect now`);
+  } catch (e) { showToast(e.message, true); }
+}
+
+async function resumeBlePolling() {
+  try {
+    const res = await api('/api/bms/ble-resume', { method: 'POST' });
+    renderBleStatus(res);
+    showToast('Bluetooth BMS polling resumed');
+  } catch (e) { showToast(e.message, true); }
+}
+
+async function scanBleBmsDevices() {
+  const box = $('bleScanResults');
+  const btn = $('btnScanBle');
+  if (!box) return;
+  box.classList.remove('hidden');
+  box.innerHTML = '<div class="muted">📡 Scanning nearby Bluetooth Low Energy (BLE) BMS devices for 6 seconds...</div>';
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api('/api/bms/ble-scan?timeout=6.0', { method: 'POST' });
+    if (!res.ok) {
+      box.innerHTML = `<div class="status-msg">⚠ ${res.error || 'Bluetooth scan unavailable on this host.'}</div>`;
+      return;
+    }
+    const devs = res.devices || [];
+    if (devs.length === 0) {
+      box.innerHTML = '<div class="muted">No nearby Bluetooth devices found. Ensure your battery BMS is awake and within ~5–10m of the Raspberry Pi.</div>';
+      return;
+    }
+    const driverLabels = { jk_ble: 'JK BMS (BLE)', daly_ble: 'Daly BMS (BLE)', jbd_ble: 'JBD / Overkill / LiTime (BLE)' };
+    box.innerHTML = `
+      <div class="muted" style="margin-bottom:6px;font-size:0.84rem;">Found ${devs.length} Bluetooth device(s) — likely BMS units are shown first:</div>
+      ${devs.map((d) => {
+        const safeName = String(d.name || 'Unnamed BLE').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+        const safeAddr = String(d.address || '').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+        const drv = d.suggested_driver || 'jk_ble';
+        const badge = d.is_likely_bms
+          ? `<span class="pill" style="background:rgba(16,185,129,0.16);color:#059669;">${driverLabels[drv] || drv}</span>`
+          : '<span class="pill">BLE Device</span>';
+        return `
+          <div class="ble-scan-item">
+            <div>
+              <strong>${safeName}</strong> ${badge}
+              <div class="muted" style="font-size:0.8rem;">MAC: <code>${safeAddr}</code>${d.rssi != null ? ` · Signal: ${d.rssi} dBm` : ''}</div>
+            </div>
+            <button type="button" class="btn btn-sm btn-primary" onclick="addScannedBlePack('${safeAddr}', '${safeName}', '${drv}')">+ Add Pack</button>
+          </div>
+        `;
+      }).join('')}
+    `;
+  } catch (e) {
+    box.innerHTML = `<div class="status-msg">✗ Bluetooth scan failed: ${e.message}</div>`;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function addScannedBlePack(address, name, driver) {
+  const existing = bmsPacksConfig.find(p => String(p.port || '').toUpperCase() === String(address).toUpperCase());
+  if (existing) {
+    showToast(`Pack ${address} is already in your BMS list`, true);
+    return;
+  }
+  const n = bmsPacksConfig.length + 1;
+  bmsPacksConfig.push({
+    id: n,
+    name: name && name !== 'Unnamed BLE' ? name : `BLE Battery ${n}`,
+    driver: driver || 'jk_ble',
+    port: address,
+    baudrate: 0,
+    cell_count: 16,
+    capacity_ah: 280,
+    address: 0,
+  });
+  renderBmsPackRows();
+  showToast(`Added ${name} (${address}) — click "Save BMS Bank Settings" to connect`);
+}
+
+// ---------- One-Click GitHub OTA Updates ----------
+function renderGithubUpdateBanner(gh) {
+  const pill = $('githubUpdatePill');
+  if (!pill) return;
+  if (gh && gh.ok && gh.update_available && gh.latest_version) {
+    pill.textContent = `⬆ Update v${gh.latest_version}`;
+    pill.title = `OpenICM v${gh.latest_version} is available on GitHub (current: v${gh.current_version}). Click to view & install.`;
+    pill.classList.remove('hidden');
+  } else {
+    pill.classList.add('hidden');
+  }
+}
+
+function jumpToSoftwareUpdate() {
+  switchTab('settings');
+  setTimeout(() => {
+    const card = $('softwareUpdateCard');
+    if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    loadGithubUpdateStatus();
+  }, 120);
+}
+
+function renderGithubUpdateDetails(info) {
+  const pill = $('githubVersionPill');
+  const box = $('githubUpdateInfo');
+  const btnApply = $('btnApplyGithubUpdate');
+  const notesEl = $('githubReleaseNotes');
+  if (!info) return;
+  renderGithubUpdateBanner(info);
+
+  if (!info.ok) {
+    if (pill) pill.textContent = info.current_version ? `v${info.current_version}` : 'Offline';
+    if (box) box.textContent = info.error ? `ℹ ${info.error}` : 'Unable to reach GitHub right now (offline).';
+    if (btnApply) btnApply.classList.add('hidden');
+    if (notesEl) notesEl.classList.add('hidden');
+    return;
+  }
+
+  if (info.update_available) {
+    if (pill) { pill.textContent = `New: v${info.latest_version}`; pill.classList.add('pill-update'); }
+    if (box) {
+      box.innerHTML = `✨ <strong>Update Available!</strong> Current: <code>v${info.current_version}</code> → Latest: <code>v${info.latest_version}</code> (${info.asset_name || 'Release Zip'}).`;
+    }
+    if (btnApply) {
+      btnApply.classList.remove('hidden');
+      btnApply.textContent = `⬇ Download & Install v${info.latest_version}`;
+    }
+  } else {
+    if (pill) { pill.textContent = `Up to date (v${info.current_version})`; pill.classList.remove('pill-update'); }
+    if (box) box.textContent = `✓ You are running the latest OpenICM release (v${info.current_version}).`;
+    if (btnApply) btnApply.classList.add('hidden');
+  }
+
+  if (notesEl) {
+    const notes = (info.release_notes || '').trim();
+    if (notes) {
+      notesEl.textContent = notes.slice(0, 1200);
+      notesEl.classList.remove('hidden');
+    } else {
+      notesEl.classList.add('hidden');
+    }
+  }
+}
+
+async function loadGithubUpdateStatus() {
+  try {
+    const info = await api('/api/system/github-update?force=false');
+    renderGithubUpdateDetails(info);
+  } catch (e) { console.error(e); }
+}
+
+async function checkGithubUpdate(force = true) {
+  const btn = $('btnCheckGithub');
+  const box = $('githubUpdateInfo');
+  const repoInput = $('setGithubRepo');
+  const repo = repoInput ? repoInput.value.trim() : 'Icereturns/OpenICM';
+  if (btn) btn.disabled = true;
+  if (box) box.textContent = `Checking GitHub (${repo}) for latest release...`;
+  try {
+    if (repo) {
+      await api('/api/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ system: { github_repo: repo } }),
+      });
+    }
+    const info = await api(`/api/system/github-update?force=${force ? 'true' : 'false'}`);
+    renderGithubUpdateDetails(info);
+    if (info.ok) {
+      showToast(info.update_available ? `Update v${info.latest_version} available!` : 'OpenICM is up to date');
+    }
+  } catch (e) {
+    if (box) box.textContent = `✗ GitHub check failed: ${e.message}`;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function applyGithubUpdate() {
+  if (!confirm('Download and install the latest OpenICM release directly from GitHub?\n\nYour database, settings, and schedules will NOT be overwritten. OpenICM will back up the current version and restart automatically.')) return;
+  const out = $('updateApplyOutput');
+  const btn = $('btnApplyGithubUpdate');
+  if (btn) btn.disabled = true;
+  if (out) {
+    out.classList.remove('hidden');
+    out.textContent = 'Downloading release package from GitHub & applying update... please wait.';
+  }
+  try {
+    const res = await api('/api/system/github-update/apply', { method: 'POST' });
+    if (out) {
+      out.textContent = `✓ Updated from GitHub (${res.github_tag || 'latest'}): ${(res.updated || []).join(', ')}${res.pip_note ? ' · ' + res.pip_note : ''}. ${res.restarting ? 'Restarting OpenICM service — page will reload in 6s...' : 'Please restart OpenICM to load new backend changes.'}`;
+    }
+    showToast('GitHub update applied!');
+    if (res.restarting) {
+      setTimeout(() => location.reload(), 6000);
+    } else {
+      loadGithubUpdateStatus();
+    }
+  } catch (e) {
+    if (out) out.textContent = `✗ GitHub update failed: ${e.message}`;
+    showToast(e.message, true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 function onBmsPackDriverChange(idx, drv) {
@@ -3172,24 +3434,24 @@ async function bootAuthenticatedApp() {
     setInterval(() => {
       if (activeTab === 'dashboard' && !_liveSliderBusy && currentUser) loadLiveTrends();
     }, 30000);
-    // Smooth breathing fade cycle for Battery status ("Discharging" <-> "XXX Ah remaining", "Charging" <-> "XXX Ah to go")
+    // Smooth breathing fade cycle for Battery status (2-state normally, 3-state with "Learning" while Auto/Hybrid is still learning)
     setInterval(() => {
       const metaEl = $('kpiBattMeta');
       if (!metaEl || activeTab !== 'dashboard') return;
-      if (!_battMetaSecondary) {
-        _battMetaShowAlt = false;
+      if (_battMetaStates.length <= 1) {
+        _battMetaIdx = 0;
         metaEl.classList.remove('meta-fade-out');
-        metaEl.textContent = _battMetaPrimary;
+        metaEl.textContent = _battMetaStates[0] || 'Idle';
         return;
       }
       metaEl.classList.add('meta-fade-out');
       clearTimeout(_battMetaFadeTimer);
       _battMetaFadeTimer = setTimeout(() => {
-        _battMetaShowAlt = !_battMetaShowAlt;
-        metaEl.textContent = (_battMetaShowAlt && _battMetaSecondary) ? _battMetaSecondary : _battMetaPrimary;
+        _battMetaIdx = (_battMetaIdx + 1) % _battMetaStates.length;
+        metaEl.textContent = _battMetaStates[_battMetaIdx] || 'Idle';
         metaEl.classList.remove('meta-fade-out');
       }, 560);
-    }, 3800);
+    }, 3600);
   }
 }
 

@@ -12,7 +12,7 @@
   <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png" />
   <link rel="apple-touch-icon" href="/static/icons/icon-192.png" />
   <title>OpenICM — Inverter Controller &amp; Monitor</title>
-  <link rel="stylesheet" href="/static/css/styles.css?v=1.5.2" />
+  <link rel="stylesheet" href="/static/css/styles.css?v=1.6.0" />
   <script src="/static/js/vendor/chart.umd.min.js"></script>
 </head>
 <body>
@@ -52,6 +52,7 @@
       <div class="topbar-pills">
         <span class="pill pill-mode" id="pillMode">--</span>
         <span class="pill pill-tariff" id="pillTariff" onclick="showTariffPillStatus()" title="Automation status">Tariff: --</span>
+        <button type="button" class="pill pill-update hidden" id="githubUpdatePill" onclick="jumpToSoftwareUpdate()" title="New OpenICM release available on GitHub">⬆ Update</button>
         <span class="pill pill-clock" id="pillClock">--:--</span>
         <button class="theme-toggle" id="helpAboutBtn" onclick="openHelpAbout()">
           <svg class="ui-ico" viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -288,7 +289,7 @@
                   </select>
                 </div>
                 <div class="field" style="margin-top:6px;">
-                  <label for="socCoulombAh">Battery Bank Capacity (Ah) <span class="muted">(optional if Auto/Hybrid is ticked)</span></label>
+                  <label for="socCoulombAh">Battery Bank Capacity (Ah) <span class="muted">(Day-1 guide — Auto/Hybrid replaces this once learned)</span></label>
                   <input type="number" id="socCoulombAh" class="touch-input" min="0" max="10000" step="10" placeholder="e.g. 200, 400, 725 (0 = Auto)" />
                 </div>
                 <div class="learned-cap-box">
@@ -297,7 +298,7 @@
                 </div>
                 <label class="toggle-row" style="margin-top:6px;">
                   <input type="checkbox" id="socCoulombHybrid" checked />
-                  <span>Auto / Hybrid Learning — learns Ah capacity across full cycles</span>
+                  <span>Auto / Hybrid Learning — learns real usable Ah between Back-to-Battery &amp; Back-to-Grid</span>
                 </label>
                 <div class="coulomb-stats-lines" id="socCoulombLiveStats">
                   <div><strong>Tracked:</strong> <span id="socStatTracked">-- / -- Ah</span></div>
@@ -323,6 +324,23 @@
                 <button type="button" class="btn btn-sm btn-secondary" onclick="switchTab('settings')">⚙ Configure BMS Packs</button>
               </div>
             </label>
+          </div>
+        </div>
+
+        <!-- Bluetooth BLE BMS Quick Pause/Resume Bar (visible when BLE packs are configured) -->
+        <div class="card ble-control-bar hidden" id="bleControlBar">
+          <div class="card-header" style="margin-bottom:0;">
+            <div>
+              <div class="title-with-pill">
+                <h2 style="margin:0;">Bluetooth BLE BMS</h2>
+                <span class="pill" id="bleStatusPill">Active</span>
+              </div>
+              <div class="muted" id="bleControlStatus">Round-robin polling active — battery stays free between polls for your phone app.</div>
+            </div>
+            <div class="btn-row">
+              <button type="button" class="btn btn-sm btn-secondary" id="btnPauseBle" onclick="pauseBlePolling(5)">⏸ Pause Bluetooth (5m)</button>
+              <button type="button" class="btn btn-sm btn-primary hidden" id="btnResumeBle" onclick="resumeBlePolling()">▶ Resume Now</button>
+            </div>
           </div>
         </div>
 
@@ -1154,12 +1172,14 @@
                 <h2 style="margin:0">Battery Management System (BMS) Bank</h2>
                 <span class="pill" id="bmsConfigSummaryBadge">0 Packs</span>
               </div>
-              <div class="muted">Configure individual Daly, JK, Pylontech, Victron, or Seplos/Pace battery packs (each with its own port or RS485 address)</div>
+              <div class="muted">Configure individual Daly, JK, JBD/Overkill/LiTime, Pylontech, Victron, or Seplos/Pace battery packs (via RS485/USB or Raspberry Pi Bluetooth BLE)</div>
             </div>
             <div class="btn-row">
-              <button class="btn btn-sm btn-primary" onclick="addBmsPackRow()">+ Add Battery</button>
+              <button type="button" class="btn btn-sm btn-grid" id="btnScanBle" onclick="scanBleBmsDevices()">📡 Scan Bluetooth BMSs</button>
+              <button type="button" class="btn btn-sm btn-primary" onclick="addBmsPackRow()">+ Add Battery</button>
             </div>
           </div>
+          <div id="bleScanResults" class="ble-scan-results hidden"></div>
           <div id="bmsPackRows" class="form-grid"></div>
           <label class="toggle-row mt">
             <input type="checkbox" id="bmsPrimarySoc" checked />
@@ -1171,7 +1191,7 @@
         </div>
 
         <!-- In-App Software Update -->
-        <div class="card mt">
+        <div class="card mt" id="softwareUpdateCard">
           <div class="card-header">
             <div>
               <h2>Software Update (In-App Self-Updater)</h2>
@@ -1205,6 +1225,29 @@
                 <button class="btn btn-grid" onclick="uploadUpdateZip()">📦 Upload &amp; Apply .zip Update</button>
               </div>
             </div>
+          </div>
+
+          <!-- Option 3: One-Click GitHub OTA Update -->
+          <div class="detail-box github-update-box mt">
+            <div class="card-header" style="margin-bottom:6px;">
+              <div>
+                <h3 style="margin:0;">Option 3: One-Click Update Directly from GitHub (Online)</h3>
+                <div class="muted" style="font-size:0.84rem;">Checks GitHub Releases for newer OpenICM versions and installs them automatically without touching your database or settings. Silent when offline.</div>
+              </div>
+              <span class="pill" id="githubVersionPill">Checking...</span>
+            </div>
+            <div class="field-row" style="align-items:flex-end;">
+              <div class="field" style="flex:1;">
+                <label for="setGithubRepo">GitHub Repository (owner/repo)</label>
+                <input type="text" id="setGithubRepo" class="touch-input" value="Icereturns/OpenICM" placeholder="Icereturns/OpenICM" />
+              </div>
+              <div class="btn-row">
+                <button type="button" class="btn btn-secondary" id="btnCheckGithub" onclick="checkGithubUpdate(true)">↻ Check GitHub Now</button>
+                <button type="button" class="btn btn-primary hidden" id="btnApplyGithubUpdate" onclick="applyGithubUpdate()">⬇ Download &amp; Install Latest</button>
+              </div>
+            </div>
+            <div id="githubUpdateInfo" class="status-msg mt-sm">Click "Check GitHub Now" to check for the latest release.</div>
+            <pre id="githubReleaseNotes" class="github-notes-preview hidden"></pre>
           </div>
           <div id="updateApplyOutput" class="status-msg hidden"></div>
         </div>
@@ -1295,7 +1338,7 @@
           <p class="muted">Clean-room, open-source inverter &amp; battery controller built for Raspberry Pi and the Voltronic/Axpert community — completely free with no license keys or expiration.</p>
           <div class="about-box">
             <div class="about-item"><span>Application</span><strong>OpenICM</strong></div>
-            <div class="about-item"><span>Version</span><strong id="aboutVersion">v1.5.2</strong></div>
+            <div class="about-item"><span>Version</span><strong id="aboutVersion">v1.6.0</strong></div>
             <div class="about-item"><span>Authored By</span><strong>Gemini</strong></div>
             <div class="about-item"><span>Directed By</span><strong>Russ Edusei</strong></div>
             <div class="about-item"><span>License</span><strong>MIT (Open Source)</strong></div>
@@ -1313,7 +1356,7 @@
                   <li><strong>All 4 KPI Cards with Shaded Utilization Bars:</strong>
                     <ul>
                       <li><strong>Solar PV:</strong> Grows from 0% to 100% based on the combined PV rating of your connected inverters (e.g., 11 kW per Axpert MAX / MKS2-11000 = 2 × 5.5 kW MPPTs).</li>
-                      <li><strong>Battery:</strong> Grows by Battery SOC with an inverse warning scale (≤10% red, 10–25% orange, 25–50% amber, 50–100% pastel green). When using <em>Calculated / Learned Capacity</em> (Amber) or <em>RS485 BMS</em> (Green), the status label gently breathes between <strong>Discharging ↔ XXX Ah remaining</strong> and <strong>Charging ↔ XXX Ah to go</strong>.</li>
+                      <li><strong>Battery:</strong> Grows by Battery SOC with an inverse warning scale (≤10% red, 10–25% orange, 25–50% amber, 50–100% pastel green). When using <em>Calculated / Learned Capacity</em> (Amber) or <em>RS485/BLE BMS</em> (Green), the status label gently breathes between <strong>Discharging ↔ XXX Ah remaining</strong> and <strong>Charging ↔ XXX Ah to go</strong> (plus a 3rd <strong>Learning</strong> state while Auto/Hybrid is still learning your real usable capacity).</li>
                       <li><strong>Grid:</strong> Grows by Grid Watts against your connected inverters' combined AC capacity (sky-blue → amber → orange → red above 90%).</li>
                       <li><strong>Home Load:</strong> Displays total AC output <strong>Volts</strong> and <strong>Amps</strong> on the right, with a green → amber → orange → red utilization bar behind the card (excluding <em>Charger Only</em> units so they never dilute Home Load %).</li>
                     </ul>
@@ -1336,7 +1379,8 @@
                       <li><strong>Green — RS485 BMS Communications (Best):</strong> Reads exact cell-level SOC directly from your connected BMS.</li>
                     </ul>
                   </li>
-                  <li><strong>Supported BMS Brands:</strong> Daly BMS (UART/RS485), JK BMS (RS485/UART), Pylontech (RS232), Victron BMV-702/712/SmartShunt (VE.Direct), and Seplos / Pace / Narada / Shoto (RS485).</li>
+                  <li><strong>Supported BMS Brands (Wired &amp; Bluetooth BLE):</strong> Daly BMS (UART/RS485 &amp; Bluetooth BLE), JK BMS (RS485/UART &amp; Bluetooth BLE), JBD / Overkill Solar / Xiaoxiang / LiTime / Redodo (Bluetooth BLE), Pylontech (RS232), Victron BMV-702/712/SmartShunt (VE.Direct), and Seplos / Pace / Narada / Shoto (RS485).</li>
+                  <li><strong>Built-in Raspberry Pi Bluetooth Scanner &amp; Phone-App Friendly Polling:</strong> Click <strong>Scan Bluetooth BMSs</strong> in <em>Settings &amp; Import → BMS Bank</em> to discover nearby BLE batteries automatically. OpenICM uses polite <em>Round-Robin Connect → Read → Disconnect</em> polling so your battery stays free between polls and supports 6+ packs on one Pi 4B. Need uninterrupted access on your phone BMS app? Tap <strong>Pause Bluetooth (5m)</strong> on the Battery &amp; BMS tab.</li>
                   <li><strong>Multi-Pack Aggregation:</strong> Add as many battery packs as your bank has (e.g., 2 or 6 packs) in Settings. OpenICM calculates capacity-weighted Bank SOC, total bank current/watts, and worst cell spread (mV).</li>
                   <li><strong>Cell Inspector:</strong> Tap any pack chip (<em>Bat 1</em>, <em>Bat 2</em>, …) to inspect individual cell voltages, min/max cell highlights, balancing state, MOSFETs, and temperatures.</li>
                   <li><strong>Primary SOC Source:</strong> Enable <em>Use BMS Bank as Primary SOC</em> so your dashboard and automation rules use accurate coulomb-counted BMS SOC instead of inverter voltage estimates.</li>
@@ -1400,7 +1444,7 @@
                   <li><strong>Built-in Auto-Restart Watchdogs:</strong> OpenICM runs with three layers of resilience on Raspberry Pi: <code>systemd</code> automatic crash restart (<code>Restart=always</code>), an HTTP Health-Check Watchdog (<code>openicm-watchdog.service</code>) that restarts the service if it ever freezes, and a Touchscreen Kiosk watchdog that reopens the display if Chromium closes.</li>
                   <li><strong>Safe Switchover:</strong> Running <em>Migrate Pi Startup: ICM → OpenICM</em> stops both legacy ICM and its parent restart watchdog, backs up all legacy ICM startup files, imports your history read-only (never modifying your original ICM folder), and enables OpenICM on boot.</li>
                   <li><strong>Emergency Revert:</strong> Clicking <em>Emergency Revert to Legacy ICM</em> (or using the Pi Desktop <em>OpenICM Migrate / Revert</em> icon) stops OpenICM and its watchdogs, removes them from startup, and restores all backed-up legacy ICM startup entries cleanly.</li>
-                  <li><strong>In-App Software Updates:</strong> Copy new OpenICM files into the <code>updates/</code> folder shown in <em>Settings &amp; Import → Software Update</em> and tap <strong>Apply Update from Folder</strong> (or upload a <code>.zip</code> directly from your browser). OpenICM backs up the current version, preserves your database and settings, and restarts automatically.</li>
+                  <li><strong>In-App Software Updates &amp; One-Click GitHub OTA:</strong> Update OpenICM directly from <em>Settings &amp; Import → Software Update</em> using three options: <strong>One-Click GitHub OTA</strong> (automatically checks <code>Icereturns/OpenICM</code> for new releases and shows an <em>Update</em> pill in the top bar when available, staying completely silent when offline), <strong>Direct .zip Upload</strong> from any browser, or <strong>Raspberry Pi Folder</strong> staging. Every update backs up the current version, preserves your database and settings, installs new dependencies, and restarts automatically.</li>
                 </ul>
               </div>
             </details>
@@ -1479,7 +1523,7 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/js/i18n.js?v=1.5.2"></script>
-  <script src="/static/js/app.js?v=1.5.2"></script>
+  <script src="/static/js/i18n.js?v=1.6.0"></script>
+  <script src="/static/js/app.js?v=1.6.0"></script>
 </body>
 </html>

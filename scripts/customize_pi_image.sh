@@ -99,11 +99,12 @@ echo "==> [5/7] Installing Python dependencies & systemd services inside ARM chr
 chroot "$MNT_DIR" /bin/bash -euo pipefail <<'CHROOT_EOF'
 export DEBIAN_FRONTEND=noninteractive
 
-# Ensure dedicated system user 'openicm' with USB serial & HID access
-id -u openicm >/dev/null 2>&1 || useradd -r -m -s /usr/sbin/nologin -G dialout,plugdev openicm
+# Ensure dedicated system user 'openicm' with USB serial, HID & Bluetooth BLE access
+id -u openicm >/dev/null 2>&1 || useradd -r -m -s /usr/sbin/nologin -G dialout,plugdev,bluetooth openicm
 
 apt-get update -qq
-apt-get install -y -qq --no-install-recommends python3-venv python3-pip avahi-daemon curl
+apt-get install -y -qq --no-install-recommends python3-venv python3-pip avahi-daemon curl bluetooth bluez
+usermod -aG bluetooth openicm || true
 
 # Create virtual environment and install OpenICM requirements
 python3 -m venv /opt/openicm/.venv
@@ -165,6 +166,7 @@ chmod -R a+rX /opt/openicm/openicm/static
 systemctl enable openicm.service
 systemctl enable openicm-watchdog.service
 systemctl enable avahi-daemon.service || true
+systemctl enable bluetooth.service || true
 
 # Clean apt cache to keep image small
 apt-get clean

@@ -76,3 +76,41 @@ def test_soc_tracker_chemistry_profiles():
     assert get_chemistry_profile("lifepo4")["charge_efficiency"] == 0.98
     assert get_chemistry_profile("nmc")["charge_efficiency"] == 0.985
     assert get_chemistry_profile("lead_acid")["charge_efficiency"] == 0.88
+
+
+def test_soc_tracker_learns_from_inverter_btb_btg_even_with_day1_guide():
+    tracker = BatterySocTracker()
+    settings = {
+        "system": {"battery_nominal_v": 48},
+        "bms": {
+            "soc_mode": "coulomb",
+            "coulomb_capacity_ah": 400.0,  # Day-1 manufacturer guide
+            "coulomb_auto_hybrid": True,
+        },
+    }
+    # Start near top (54.0V Back-to-Battery), tapering charge -> anchors full
+    tracker.update(
+        settings, battery_voltage=54.0, battery_amps=1.0, inverter_soc=95.0,
+        bms_bank=None, now_mono=0.0, back_to_battery_v=54.0, back_to_grid_v=48.0,
+    )
+    st0 = tracker.get_status(settings, None)
+    assert st0["is_learning"] is True
+    assert st0["effective_capacity_ah"] == 400.0
+
+    # Discharge 300 Ah total in 100s steps (at 108 A -> 3 Ah per 100s) down to Back-to-Grid 48.0V
+    t = 0.0
+    for step in range(100):
+        t += 100.0
+        v = 51.5 if step < 99 else 48.0
+        tracker.update(
+            settings, battery_voltage=v, battery_amps=-108.0, inverter_soc=20.0,
+            bms_bank=None, now_mono=t, back_to_battery_v=54.0, back_to_grid_v=48.0,
+        )
+
+    st1 = tracker.get_status(settings, None)
+    assert st1["is_learning"] is False
+    assert 295.0 <= st1["learned_capacity_ah"] <= 305.0
+    # Learned usable Ah now replaces the Day-1 400 Ah manufacturer guide
+    assert st1["effective_capacity_ah"] == st1["learned_capacity_ah"]
+    assert st1["anchor_full_v"] == 54.0
+    assert st1["anchor_empty_v"] == 48.0

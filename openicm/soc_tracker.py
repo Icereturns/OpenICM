@@ -75,6 +75,8 @@ class BatterySocTracker:
         self._max_a_seen: Optional[float] = None
         self._loaded_from_settings: bool = False
         self._last_source_label: str = "Initializing"
+        self._anchor_full_v: Optional[float] = None
+        self._anchor_empty_v: Optional[float] = None
 
     def load_from_settings(self, settings: Dict[str, Any]) -> None:
         bms_cfg = settings.get("bms", {})
@@ -82,6 +84,8 @@ class BatterySocTracker:
             rem = bms_cfg.get("coulomb_remaining_ah")
             self._remaining_ah = float(rem) if rem is not None else None
             self._learned_capacity_ah = float(bms_cfg.get("coulomb_learned_capacity_ah") or 0.0)
+            self._cycle_ah_discharged = float(bms_cfg.get("coulomb_cycle_ah_discharged") or 0.0)
+            self._cycle_ah_charged = float(bms_cfg.get("coulomb_cycle_ah_charged") or 0.0)
             self._min_v_seen = float(bms_cfg["coulomb_min_v_seen"]) if bms_cfg.get("coulomb_min_v_seen") is not None else None
             self._max_v_seen = float(bms_cfg["coulomb_max_v_seen"]) if bms_cfg.get("coulomb_max_v_seen") is not None else None
             self._min_a_seen = float(bms_cfg["coulomb_min_a_seen"]) if bms_cfg.get("coulomb_min_a_seen") is not None else None
@@ -89,9 +93,12 @@ class BatterySocTracker:
             self._loaded_from_settings = True
 
     def effective_capacity_ah(self, settings: Dict[str, Any]) -> Tuple[float, bool]:
-        """Returns (capacity_ah, is_estimated)."""
+        """Returns (capacity_ah, is_estimated). When Auto/Hybrid is enabled, learned usable Ah takes priority over Day-1 manufacturer guide."""
         bms_cfg = settings.get("bms", {})
+        auto_hybrid = bool(bms_cfg.get("coulomb_auto_hybrid", True))
         user_ah = float(bms_cfg.get("coulomb_capacity_ah") or 0.0)
+        if auto_hybrid and self._learned_capacity_ah >= 20.0:
+            return self._learned_capacity_ah, True
         if user_ah > 0:
             return user_ah, False
         if self._learned_capacity_ah >= 20.0:
@@ -120,6 +127,8 @@ class BatterySocTracker:
         inverter_soc: float,
         bms_bank: Optional[Dict[str, Any]],
         now_mono: Optional[float] = None,
+        back_to_battery_v: Optional[float] = None,
+        back_to_grid_v: Optional[float] = None,
     ) -> Tuple[float, Optional[Dict[str, Any]]]:
         """
         Update tracker with latest poll sample and return (computed_soc_pct, optional_db_patch_for_bms_settings).
@@ -177,15 +186,27 @@ class BatterySocTracker:
                 self._remaining_ah += delta_ah
                 self._cycle_ah_discharged += abs(delta_ah)
 
-        # Auto / Hybrid calibration & capacity learning (chemistry-aware full/empty thresholds)
+        # Auto / Hybrid calibration & capacity learning using real inverter Back-to-Battery & Back-to-Grid voltages
         if auto_hybrid and battery_voltage > 5.0:
             scale = max(1.0, round(nominal_v / 12.0)) / 4.0
             v_norm = battery_voltage / scale
-            full_v = float(chem["full_v_48"])
-            empty_v = float(chem["empty_v_48"])
-            # Full-charge anchor: high voltage + low tapering charge current
-            if v_norm >= full_v and 0.0 <= battery_amps <= max(3.0, cap_ah * 0.02):
-                if user_ah <= 0 and self._cycle_ah_charged >= 30.0:
+            if back_to_battery_v is not None and back_to_battery_v > 5.0:
+                full_v = (float(back_to_battery_v) / scale) - 0.1
+                self._anchor_full_v = round(float(back_to_battery_v), 1)
+            else:
+                full_v = float(chem["full_v_48"])
+                self._anchor_full_v = round(full_v * scale, 1)
+
+            if back_to_grid_v is not None and back_to_grid_v > 5.0:
+                empty_v = (float(back_to_grid_v) / scale) + 0.1
+                self._anchor_empty_v = round(float(back_to_grid_v), 1)
+            else:
+                empty_v = float(chem["empty_v_48"])
+                self._anchor_empty_v = round(empty_v * scale, 1)
+
+            # Full-charge anchor: reached user's Back-to-Battery top voltage + tapering/idle charge current
+            if v_norm >= full_v and 0.0 <= battery_amps <= max(5.0, cap_ah * 0.03):
+                if self._cycle_ah_charged >= 30.0:
                     self._learned_capacity_ah = round(
                         (self._learned_capacity_ah * 0.5 + self._cycle_ah_charged * 0.5)
                         if self._learned_capacity_ah >= 20.0
@@ -195,10 +216,10 @@ class BatterySocTracker:
                     cap_ah, is_estimated = self.effective_capacity_ah(settings)
                 self._remaining_ah = cap_ah
                 self._cycle_ah_discharged = 0.0
-            # Near-empty anchor: low voltage under light/moderate discharge
+            # Bottom-end anchor: reached user's Back-to-Grid voltage while discharging
             elif v_norm <= empty_v and battery_amps <= 0.0:
-                if user_ah <= 0 and self._cycle_ah_discharged >= 30.0:
-                    est_cap = self._cycle_ah_discharged / 0.92
+                if self._cycle_ah_discharged >= 30.0:
+                    est_cap = self._cycle_ah_discharged
                     self._learned_capacity_ah = round(
                         (self._learned_capacity_ah * 0.5 + est_cap * 0.5)
                         if self._learned_capacity_ah >= 20.0
@@ -248,6 +269,8 @@ class BatterySocTracker:
         return {
             "coulomb_remaining_ah": round(self._remaining_ah, 2) if self._remaining_ah is not None else None,
             "coulomb_learned_capacity_ah": round(self._learned_capacity_ah, 1),
+            "coulomb_cycle_ah_discharged": round(self._cycle_ah_discharged, 2),
+            "coulomb_cycle_ah_charged": round(self._cycle_ah_charged, 2),
             "coulomb_min_v_seen": self._min_v_seen,
             "coulomb_max_v_seen": self._max_v_seen,
             "coulomb_min_a_seen": self._min_a_seen,
@@ -259,21 +282,26 @@ class BatterySocTracker:
         bms_cfg = settings.get("bms", {})
         mode = str(bms_cfg.get("soc_mode") or "coulomb").lower()
         user_ah = float(bms_cfg.get("coulomb_capacity_ah") or 0.0)
+        auto_hybrid = bool(bms_cfg.get("coulomb_auto_hybrid", True))
         cap_ah, is_estimated = self.effective_capacity_ah(settings)
         rem_ah = round(self._remaining_ah, 1) if self._remaining_ah is not None else 0.0
         waiting_for_cycle = mode == "coulomb" and user_ah <= 0 and self._learned_capacity_ah < 20.0
+        is_learning = mode == "coulomb" and auto_hybrid and self._learned_capacity_ah < 20.0
         return {
             "mode": mode,
             "waiting_for_cycle": waiting_for_cycle,
+            "is_learning": is_learning,
             "source_label": self._last_source_label,
             "coulomb_chemistry": str(bms_cfg.get("coulomb_chemistry") or "lifepo4").lower(),
             "coulomb_capacity_ah": user_ah,
-            "coulomb_auto_hybrid": bool(bms_cfg.get("coulomb_auto_hybrid", True)),
+            "coulomb_auto_hybrid": auto_hybrid,
             "effective_capacity_ah": round(cap_ah, 1),
             "capacity_is_estimated": is_estimated,
             "remaining_ah": rem_ah,
             "coulomb_soc": round((rem_ah / cap_ah) * 100.0, 1) if cap_ah > 0 else 0.0,
             "learned_capacity_ah": round(self._learned_capacity_ah, 1),
+            "anchor_full_v": self._anchor_full_v,
+            "anchor_empty_v": self._anchor_empty_v,
             "min_v_seen": self._min_v_seen,
             "max_v_seen": self._max_v_seen,
             "min_a_seen": self._min_a_seen,

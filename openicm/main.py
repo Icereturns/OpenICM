@@ -22,6 +22,7 @@ from openicm import __version__
 from openicm.auth import AuthManager, SESSION_COOKIE_NAME
 from openicm.automation import AutomationEngine, resolve_local_now
 from openicm.bms.base import BMSDriver, BMSTelemetry
+from openicm.bms.ble_bms import BLEAK_AVAILABLE, BluetoothBMSDriver, scan_ble_bms_devices
 from openicm.bms.daly import DalyBMSDriver
 from openicm.bms.jk_bms import JKBMSDriver
 from openicm.bms.pylontech import PylontechBMSDriver
@@ -44,6 +45,8 @@ from openicm.tariffs.generic_json import GENERIC_PRESETS, GenericJSONTariffProvi
 from openicm.tariffs.octopus import OctopusTariffProvider
 from openicm.updater import (
     apply_update_from_dir,
+    check_github_release,
+    download_github_release_zip,
     extract_zip_to_staging,
     inspect_staging_dir,
     schedule_service_restart,
@@ -115,6 +118,7 @@ class OpenICMRuntime:
         self.latest_bms_bank: Optional[Dict[str, Any]] = None
         self.latest_pi_temp_c: Optional[float] = _read_pi_temp_c()
         self.acknowledged_alarms: Set[tuple] = set()
+        self.latest_github_update: Optional[Dict[str, Any]] = None
         self.ws_clients: Set[WebSocket] = set()
         self.mqtt = MQTTBridge(on_mode_command=self._handle_mqtt_mode)
         self._tasks: List[asyncio.Task] = []
@@ -154,6 +158,8 @@ class OpenICMRuntime:
             return VictronVEDirectDriver(pack_cfg)
         if drv == "seplos_pace":
             return SeplosPaceBMSDriver(pack_cfg)
+        if drv in ("jk_ble", "daly_ble", "jbd_ble"):
+            return BluetoothBMSDriver(pack_cfg, protocol=drv)
         return None
 
     def _build_bms_drivers(self) -> List[tuple]:
@@ -257,6 +263,19 @@ class OpenICMRuntime:
             "active_model_id": str(settings.get("hardware", {}).get("model") or "mks_5k"),
             "active_model": get_model_spec(str(settings.get("hardware", {}).get("model") or "mks_5k")),
             "pi_temp_c": self.latest_pi_temp_c,
+            "ble_status": self.get_ble_status(),
+            "github_update": self.latest_github_update,
+        }
+
+    def get_ble_status(self) -> Dict[str, Any]:
+        ble_drvs = [d for _, _, d in self.bms_drivers if isinstance(d, BluetoothBMSDriver)]
+        now = time.monotonic()
+        rem = max((max(0.0, d.paused_until_mono - now) for d in ble_drvs), default=0.0)
+        return {
+            "bleak_available": BLEAK_AVAILABLE,
+            "ble_pack_count": len(ble_drvs),
+            "paused": rem > 0.5,
+            "pause_remaining_sec": int(round(rem)),
         }
 
     async def _broadcast_ws(self, payload: Dict[str, Any]) -> None:
@@ -373,6 +392,17 @@ class OpenICMRuntime:
                 else:
                     self.latest_bms_bank = None
 
+                # Pull user's actual Back-to-Battery & Back-to-Grid thresholds from the first synced inverter
+                btb_v: Optional[float] = None
+                btg_v: Optional[float] = None
+                for inv in tel.inverters:
+                    if inv.connected and inv.settings_synced:
+                        if inv.back_to_discharge_voltage > 5.0:
+                            btb_v = inv.back_to_discharge_voltage
+                        if inv.back_to_grid_voltage > 5.0:
+                            btg_v = inv.back_to_grid_voltage
+                        break
+
                 # Compute Battery SOC using user's chosen method (voltage | coulomb | rs485)
                 computed_soc, soc_patch = self.soc_tracker.update(
                     settings=settings,
@@ -380,6 +410,8 @@ class OpenICMRuntime:
                     battery_amps=tel.battery_amps,
                     inverter_soc=tel.battery_soc,
                     bms_bank=self.latest_bms_bank,
+                    back_to_battery_v=btb_v,
+                    back_to_grid_v=btg_v,
                 )
                 tel.battery_soc = computed_soc
                 if soc_patch:
@@ -477,6 +509,29 @@ class OpenICMRuntime:
             except asyncio.TimeoutError:
                 pass
 
+    async def _github_update_loop(self) -> None:
+        # Initial silent check 25 seconds after startup, then once every 12 hours
+        try:
+            await asyncio.wait_for(self._stop_event.wait(), timeout=25)
+            return
+        except asyncio.TimeoutError:
+            pass
+        while not self._stop_event.is_set():
+            try:
+                settings = self.db.get_settings()
+                repo = str(settings.get("system", {}).get("github_repo") or "Icereturns/OpenICM").strip()
+                if repo:
+                    info = await _to_thread(check_github_release, repo, __version__)
+                    if info.get("ok"):
+                        self.latest_github_update = info
+            except Exception:
+                # Stay completely silent if Raspberry Pi is offline
+                pass
+            try:
+                await asyncio.wait_for(self._stop_event.wait(), timeout=12 * 3600)
+            except asyncio.TimeoutError:
+                pass
+
     async def start(self) -> None:
         self.driver.connect()
         for _, _, drv in self.bms_drivers:
@@ -487,6 +542,7 @@ class OpenICMRuntime:
         self._tasks = [
             asyncio.create_task(self._poll_loop()),
             asyncio.create_task(self._tariff_loop()),
+            asyncio.create_task(self._github_update_loop()),
         ]
 
     async def stop(self) -> None:
@@ -1096,6 +1152,76 @@ async def apply_staged_update():
         runtime.db.log_command("SELF_UPDATE", f"Updated {res['updated']}", 0, "system", True)
         restarting = schedule_service_restart()
         res["restarting"] = restarting
+        return res
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/bms/ble-scan")
+async def scan_ble_bms():
+    """Scan nearby Bluetooth Low Energy (BLE) BMS packs using Raspberry Pi built-in Bluetooth."""
+    try:
+        devices = await scan_ble_bms_devices(timeout=5.0)
+        return {"ok": True, "bleak_available": BLEAK_AVAILABLE, "devices": devices}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/bms/ble-pause")
+async def pause_ble_bms(minutes: int = Query(5, ge=1, le=60)):
+    """Pause Bluetooth BMS polling for N minutes so the user can connect with their phone BMS app."""
+    for _, _, drv in runtime.bms_drivers:
+        if isinstance(drv, BluetoothBMSDriver):
+            drv.pause(minutes * 60.0)
+    return {"ok": True, "ble_status": runtime.get_ble_status()}
+
+
+@app.post("/api/bms/ble-resume")
+async def resume_ble_bms():
+    """Immediately resume Bluetooth BMS polling."""
+    for _, _, drv in runtime.bms_drivers:
+        if isinstance(drv, BluetoothBMSDriver):
+            drv.resume()
+    return {"ok": True, "ble_status": runtime.get_ble_status()}
+
+
+@app.get("/api/system/github-update")
+async def check_github_update_now(repo: Optional[str] = Query(None)):
+    """Check GitHub Releases API for a newer version of OpenICM."""
+    settings = runtime.db.get_settings()
+    target_repo = (repo or settings.get("system", {}).get("github_repo") or "Icereturns/OpenICM").strip()
+    try:
+        info = await _to_thread(check_github_release, target_repo, __version__)
+        if info.get("ok"):
+            runtime.latest_github_update = info
+        return info
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"GitHub update check failed: {exc}")
+
+
+@app.post("/api/system/github-update/apply")
+async def apply_github_update_now(payload: Optional[Dict[str, Any]] = None):
+    """Download the latest OpenICM release .zip from GitHub and apply it safely (preserving data/)."""
+    settings = runtime.db.get_settings()
+    repo = str((payload or {}).get("repo") or settings.get("system", {}).get("github_repo") or "Icereturns/OpenICM").strip()
+    try:
+        info = await _to_thread(check_github_release, repo, __version__)
+        if not info.get("ok") or not info.get("download_url"):
+            raise ValueError(info.get("error") or "No downloadable release archive found on GitHub")
+        zip_bytes = await _to_thread(download_github_release_zip, info["download_url"], __version__)
+        stage = await _to_thread(extract_zip_to_staging, zip_bytes)
+        if not stage.get("ready"):
+            raise ValueError("Downloaded GitHub archive did not contain valid OpenICM update files")
+        res = await _to_thread(apply_update_from_dir)
+        runtime.db.log_command(
+            "SELF_UPDATE_GITHUB",
+            f"Updated to {info.get('tag_name')} from {repo} ({res['updated']})",
+            0,
+            "system",
+            True,
+        )
+        res["restarting"] = schedule_service_restart()
+        res["tag_name"] = info.get("tag_name")
         return res
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))

@@ -1,5 +1,29 @@
 # OpenICM Changelog
 
+## v1.6.0 (2026-12-28)
+### New Features
+- **Bluetooth Low Energy (BLE) BMS Support (Built-in Raspberry Pi Bluetooth):**
+  - Connect wirelessly to **JK BMS (BLE)**, **Daly BMS (BLE)**, and **JBD / Overkill Solar / Xiaoxiang / LiTime / Redodo (BLE)** battery packs using the Raspberry Pi 4B / 3 / 5 / Zero 2 W's built-in Bluetooth — no USB-RS485 adapters required!
+  - **One-Click Bluetooth BMS Scanner** in *Settings & Import → BMS Bank*: discovers nearby BLE BMS units by name, MAC address, and signal strength, automatically suggests the right protocol, and lets you add packs with one tap.
+  - **Phone-App Friendly Round-Robin Polling:** Uses short *connect → read → disconnect* polling bursts so each battery stays free most of the time and scales cleanly to 6+ packs on a single Raspberry Pi.
+  - **One-Tap "Pause Bluetooth (5m)" / "Resume" Bar** on the *Battery & BMS* tab so you can open your phone BMS app uninterrupted whenever you want to tweak BMS parameters.
+- **One-Click Over-The-Air (OTA) Updates Directly from GitHub:**
+  - OpenICM now checks `Icereturns/OpenICM` Releases in the background (100% silent when offline) and shows a clickable **`⬆ Update vX.Y.Z`** pill in the top bar whenever a newer release is available.
+  - New **Option 3: One-Click Update Directly from GitHub** panel in *Settings & Import → Software Update* with release-notes preview, editable repository setting, **Check GitHub Now**, and **Download & Install Latest** — feeding directly into the safe self-updater (preserves `data/` & `.venv/`, installs new dependencies like `bleak`, and restarts automatically).
+- **Bluetooth-Ready Raspberry Pi SD Card Images:** Updated `scripts/customize_pi_image.sh` so pre-built Desktop & Lite `.img.xz` images include `bluetooth` / `bluez` and `bluetooth` group permissions out of the box.
+- **Smarter Auto / Hybrid Battery Capacity Learning:**
+  - Uses your inverter's real **Back-to-Battery** (top end) and **Back-to-Grid** (bottom end) voltages from `QPIRI` instead of hardcoded voltages.
+  - Treats any user-entered Battery Bank Capacity (Ah) as a **Day-1 guide** and locks onto the real measured usable capacity once learned (accounting for real battery degradation and manufacturer over-rating), persisting in-progress cycle Ah across restarts.
+  - Dashboard battery status now gently breathes through **3 states while learning** (`Discharging` → `XXX Ah remaining` → `Learning` / `Charging` → `XXX Ah to go` → `Learning`) and automatically returns to the normal **2 states** once capacity is learned.
+
+## v1.5.2 (2026-12-27)
+### Bug Fixes & Polish
+- Fixed Chart.js 4 `this._fn is not a function` crash when graphing sparse/null points by using explicit per-type animation configs in `createChartSafe()`.
+- Fixed dashboard blank screen (`Cannot set properties of null`) where `i18n.js` replaced child `<span>` elements inside KPI headers.
+- Aligned **Upload & Apply .zip Update** and **Apply Update from Folder** buttons horizontally in *Settings & Import → Software Update*.
+
+---
+
 ## v1.5.0 (2026-12-27)
 ### New Features
 - **Interactive History Metric Switcher (Long-Term & 24-Hour):** Tap metric buttons across **Daily (30d/90d)**, **Weekly**, **Monthly**, and **Yearly** views to plot **Energy (kWh)**, **Battery Volts (Min/Avg/Max)**, **Grid Volts (Min/Avg/Max)**, **Battery SOC (Min/Avg/Max %)**, and **Peak Power (Load / PV W)** — plus **Battery Volts / Amps / SOC** on the zoomable **24-Hour Breakdown**.

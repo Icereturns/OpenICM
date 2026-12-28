@@ -229,3 +229,84 @@ def schedule_service_restart() -> bool:
         return True
     except Exception:
         return False
+
+
+def parse_semver(version_str: str) -> Tuple[int, ...]:
+    """Parse a version/tag string like 'v1.6.0' or '1.5.2' into a comparable int tuple."""
+    import re
+    nums = [int(x) for x in re.findall(r"\d+", str(version_str or ""))]
+    return tuple(nums[:4]) if nums else (0,)
+
+
+def check_github_release(repo: str, current_version: str, timeout: float = 10.0) -> Dict[str, Any]:
+    """
+    Query GitHub's public Releases API for the latest release of `repo` (e.g. 'Icereturns/OpenICM').
+    Returns update status, changelog snippet, and best downloadable .zip asset URL.
+    """
+    import httpx
+
+    clean_repo = (repo or "Icereturns/OpenICM").strip().strip("/")
+    url = f"https://api.github.com/repos/{clean_repo}/releases/latest"
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": f"OpenICM/{current_version}",
+    }
+    with httpx.Client(timeout=timeout, follow_redirects=True) as client:
+        resp = client.get(url, headers=headers)
+        if resp.status_code == 404:
+            return {
+                "ok": False,
+                "repo": clean_repo,
+                "current_version": current_version,
+                "update_available": False,
+                "error": f"No published GitHub releases found for {clean_repo}",
+            }
+        resp.raise_for_status()
+        data = resp.json()
+
+    tag_name = str(data.get("tag_name") or "").strip()
+    latest_ver = tag_name.lstrip("vV")
+    update_available = parse_semver(latest_ver) > parse_semver(current_version)
+
+    # Prefer attached OpenICM-*-Release.zip (or any .zip asset), fallback to GitHub source zipball
+    download_url = ""
+    asset_name = ""
+    for asset in data.get("assets") or []:
+        aname = str(asset.get("name") or "")
+        if aname.lower().endswith(".zip") and "pi-" not in aname.lower():
+            download_url = str(asset.get("browser_download_url") or "")
+            asset_name = aname
+            break
+    if not download_url:
+        download_url = str(data.get("zipball_url") or "")
+        asset_name = f"{clean_repo.split('/')[-1]}-{tag_name}.zip"
+
+    return {
+        "ok": True,
+        "repo": clean_repo,
+        "current_version": current_version,
+        "latest_version": latest_ver,
+        "tag_name": tag_name,
+        "release_name": str(data.get("name") or tag_name),
+        "published_at": str(data.get("published_at") or ""),
+        "release_notes": str(data.get("body") or "")[:1500],
+        "html_url": str(data.get("html_url") or f"https://github.com/{clean_repo}/releases"),
+        "download_url": download_url,
+        "asset_name": asset_name,
+        "update_available": update_available,
+    }
+
+
+def download_github_release_zip(download_url: str, current_version: str, timeout: float = 60.0) -> bytes:
+    """Download a GitHub release .zip archive into memory (capped at 50 MB for safety)."""
+    import httpx
+
+    if not download_url or not download_url.startswith("https://"):
+        raise ValueError("Invalid GitHub release download URL")
+    headers = {"User-Agent": f"OpenICM/{current_version}"}
+    with httpx.Client(timeout=timeout, follow_redirects=True) as client:
+        resp = client.get(download_url, headers=headers)
+        resp.raise_for_status()
+        if len(resp.content) > 50 * 1024 * 1024:
+            raise ValueError("Downloaded release archive exceeds 50 MB safety limit")
+        return resp.content
