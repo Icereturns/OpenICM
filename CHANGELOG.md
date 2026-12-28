@@ -1,5 +1,16 @@
 # OpenICM Changelog
 
+## v1.6.1 (2026-12-28)
+### Improvements & Fixes
+- **Bluetooth BLE Scanner Polish:**
+  - Now displays unnamed BLE BMS dongles (such as older Daly `40:16:*` / `40:17:*` adapters) and automatically recognizes them as **Daly BMS (BLE)**.
+  - Results are now sorted strictly by **strongest signal (RSSI) first** so the battery closest to your Raspberry Pi is always at the top.
+  - Fixed BlueZ repeat-scan caching so previously seen devices continue to appear on subsequent scans, fixed the green BMS protocol badge display, and replaced the fixed "6 seconds" message with a live elapsed scan timer.
+- **Colorblind-Friendly Online Status Indicator:** Changed the top-left connection dot to a **solid green dot (online)** vs. **hollow blue ring (offline)** for unmistakable red-green colorblind contrast.
+- **Automatic Pi Bluetooth Setup for Legacy ICM Upgraders:** `scripts/migrate_from_icm.sh` now automatically enables `dtparam=krnbt=on`, `bluetooth.service`, and `bluetooth` group permissions so Raspberry Pi built-in Bluetooth works out of the box on older ICM SD cards without needing an OS upgrade.
+
+---
+
 ## v1.6.0 (2026-12-28)
 ### New Features
 - **Bluetooth Low Energy (BLE) BMS Support (Built-in Raspberry Pi Bluetooth):**

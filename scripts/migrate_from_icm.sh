@@ -118,6 +118,16 @@ if [ ! -f /etc/systemd/system/openicm-watchdog.service ]; then
 fi
 sudo systemctl daemon-reload
 sudo systemctl enable openicm.service openicm-watchdog.service
+
+# Enable Raspberry Pi built-in Bluetooth cleanly (kernel-managed krnbt works on legacy ICM Pi OS without OS upgrade)
+for boot_cfg in /boot/firmware/config.txt /boot/config.txt; do
+  if [ -f "$boot_cfg" ]; then
+    grep -qxF "dtparam=krnbt=on" "$boot_cfg" || echo "dtparam=krnbt=on" | sudo tee -a "$boot_cfg" >/dev/null
+    break
+  fi
+done
+sudo usermod -aG bluetooth "$USER_NAME" 2>/dev/null || true
+sudo systemctl enable --now bluetooth 2>/dev/null || true
 sudo systemctl restart openicm.service
 sudo systemctl restart openicm-watchdog.service
 

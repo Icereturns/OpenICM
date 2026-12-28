@@ -2730,27 +2730,34 @@ async function scanBleBmsDevices() {
   const btn = $('btnScanBle');
   if (!box) return;
   box.classList.remove('hidden');
-  box.innerHTML = '<div class="muted">📡 Scanning nearby Bluetooth Low Energy (BLE) BMS devices for 6 seconds...</div>';
+  let elapsed = 0;
+  box.innerHTML = '<div class="muted">📡 Scanning nearby Bluetooth BLE devices... (0s)</div>';
+  const scanTimer = setInterval(() => {
+    elapsed += 1;
+    if (box) box.innerHTML = `<div class="muted">📡 Scanning nearby Bluetooth BLE devices... (${elapsed}s)</div>`;
+  }, 1000);
   if (btn) btn.disabled = true;
   try {
     const res = await api('/api/bms/ble-scan?timeout=6.0', { method: 'POST' });
+    clearInterval(scanTimer);
     if (!res.ok) {
       box.innerHTML = `<div class="status-msg">⚠ ${res.error || 'Bluetooth scan unavailable on this host.'}</div>`;
       return;
     }
-    const devs = res.devices || [];
+    const devs = (res.devices || []).slice().sort((a, b) => (b.rssi ?? -100) - (a.rssi ?? -100));
     if (devs.length === 0) {
-      box.innerHTML = '<div class="muted">No nearby Bluetooth devices found. Ensure your battery BMS is awake and within ~5–10m of the Raspberry Pi.</div>';
+      box.innerHTML = '<div class="muted">No nearby Bluetooth devices found. Ensure your battery BMS is awake, your phone BMS app is closed, and the Pi is within ~5–10m.</div>';
       return;
     }
     const driverLabels = { jk_ble: 'JK BMS (BLE)', daly_ble: 'Daly BMS (BLE)', jbd_ble: 'JBD / Overkill / LiTime (BLE)' };
     box.innerHTML = `
-      <div class="muted" style="margin-bottom:6px;font-size:0.84rem;">Found ${devs.length} Bluetooth device(s) — likely BMS units are shown first:</div>
+      <div class="muted" style="margin-bottom:6px;font-size:0.84rem;">Found ${devs.length} Bluetooth device(s) — sorted by strongest signal first (closest devices at the top):</div>
       ${devs.map((d) => {
         const safeName = String(d.name || 'Unnamed BLE').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
         const safeAddr = String(d.address || '').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
         const drv = d.suggested_driver || 'jk_ble';
-        const badge = d.is_likely_bms
+        const isBms = !!(d.is_likely_bms || d.likely_bms);
+        const badge = isBms
           ? `<span class="pill" style="background:rgba(16,185,129,0.16);color:#059669;">${driverLabels[drv] || drv}</span>`
           : '<span class="pill">BLE Device</span>';
         return `
@@ -2765,8 +2772,10 @@ async function scanBleBmsDevices() {
       }).join('')}
     `;
   } catch (e) {
+    clearInterval(scanTimer);
     box.innerHTML = `<div class="status-msg">✗ Bluetooth scan failed: ${e.message}</div>`;
   } finally {
+    clearInterval(scanTimer);
     if (btn) btn.disabled = false;
   }
 }

@@ -73,9 +73,15 @@ html, body {
 .subline { font-size: 0.82rem; color: var(--muted); }
 .brand-dot {
   width: 14px; height: 14px; border-radius: 50%;
-  background: #94a3b8; box-shadow: 0 0 8px rgba(148,163,184,0.5);
+  background: transparent;
+  border: 2.5px solid #2563eb;
+  box-shadow: 0 0 8px rgba(37,99,235,0.35);
 }
-.brand-dot.online { background: var(--batt); box-shadow: 0 0 10px rgba(5,150,105,0.6); }
+.brand-dot.online {
+  background: var(--batt);
+  border-color: var(--batt);
+  box-shadow: 0 0 10px rgba(5,150,105,0.6);
+}
 
 .app-center-title {
   justify-self: center;

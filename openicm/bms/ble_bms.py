@@ -48,12 +48,13 @@ JK_BLE_REQ_CELL_INFO = bytes([
 ])
 
 
-def guess_ble_driver_from_name(name: str) -> str:
-    """Guess the most likely OpenICM BLE BMS driver from a Bluetooth device advertisement name."""
+def guess_ble_driver_from_name(name: str, address: str = "") -> str:
+    """Guess the most likely OpenICM BLE BMS driver from a Bluetooth device name or MAC prefix."""
     n = (name or "").strip().upper()
+    a = (address or "").strip().upper()
     if n.startswith("JK-") or n.startswith("JK_") or "JIKONG" in n:
         return "jk_ble"
-    if n.startswith("DL-") or "DALY" in n:
+    if n.startswith("DL-") or "DALY" in n or a.startswith("40:16:") or a.startswith("40:17:"):
         return "daly_ble"
     if any(k in n for k in ("XIAOXIANG", "JBD", "OVERKILL", "LLT", "SP16S", "SP20S")):
         return "jbd_ble"
@@ -199,32 +200,60 @@ def parse_jbd_cells(frame: bytes) -> List[float]:
     return cells
 
 
-async def scan_ble_bms_devices(timeout: float = 5.0) -> List[Dict[str, Any]]:
-    """Scan nearby Bluetooth Low Energy devices and highlight likely BMS packs."""
+async def scan_ble_bms_devices(timeout: float = 6.0) -> List[Dict[str, Any]]:
+    """
+    Scan nearby Bluetooth Low Energy devices, include unnamed BMS dongles (e.g. older Daly 40:16:*),
+    preserve repeat-scan visibility on BlueZ 5.55, and sort strictly by strongest signal (RSSI) first.
+    """
     if not BLEAK_AVAILABLE:
         raise RuntimeError("Bluetooth BLE library 'bleak' is not installed (run: pip install bleak)")
-    found = await BleakScanner.discover(timeout=timeout, return_adv=True)
+
+    seen: Dict[str, Tuple[Any, Any]] = {}
+
+    def _on_detect(dev: Any, adv: Any) -> None:
+        seen[dev.address] = (dev, adv)
+
+    scanner = BleakScanner(detection_callback=_on_detect)
+    await scanner.start()
+    try:
+        await asyncio.sleep(max(2.0, float(timeout)))
+    finally:
+        await scanner.stop()
+
+    # Merge BlueZ's cached discovered_devices_and_advertisement_data so repeat scans never drop devices
+    try:
+        for addr, pair in (scanner.discovered_devices_and_advertisement_data or {}).items():
+            if addr not in seen:
+                seen[addr] = pair
+    except Exception:
+        pass
+
     results: List[Dict[str, Any]] = []
-    for addr, (dev, adv) in found.items():
-        name = (dev.name or adv.local_name or "").strip()
-        uuids = [u.lower() for u in (adv.service_uuids or [])]
+    for addr, (dev, adv) in seen.items():
+        name = (getattr(dev, "name", None) or getattr(adv, "local_name", None) or "").strip()
+        uuids = [u.lower() for u in (getattr(adv, "service_uuids", None) or [])]
+        addr_up = str(addr or "").upper()
         is_likely_bms = (
             any(u in uuids for u in (JK_SERVICE_UUID, DALY_SERVICE_UUID, JBD_SERVICE_UUID))
+            or addr_up.startswith("40:16:")
+            or addr_up.startswith("40:17:")
             or any(
                 k in name.upper()
                 for k in ("JK-", "JK_", "JIKONG", "DALY", "DL-", "BMS", "JBD", "XIAOXIANG", "OVERKILL", "LITIME", "REDODO", "POWERQUEEN", "SEPLOS", "SOK", "ANT")
             )
         )
-        if not name and not is_likely_bms:
-            continue
+        rssi_val = getattr(adv, "rssi", None)
+        rssi = int(rssi_val) if rssi_val is not None else -100
         results.append({
             "address": addr,
-            "name": name or f"BLE Device ({addr[-5:]})",
-            "rssi": int(adv.rssi) if adv.rssi is not None else -100,
+            "name": name or f"Unnamed BLE ({addr[-8:]})",
+            "rssi": rssi,
             "likely_bms": is_likely_bms,
-            "suggested_driver": guess_ble_driver_from_name(name),
+            "is_likely_bms": is_likely_bms,
+            "suggested_driver": guess_ble_driver_from_name(name, addr),
         })
-    results.sort(key=lambda x: (not x["likely_bms"], -x["rssi"]))
+    # Sort strictly by strongest signal first (closest devices at the top)
+    results.sort(key=lambda x: -x["rssi"])
     return results
 
 

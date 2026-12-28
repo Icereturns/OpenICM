@@ -18,6 +18,7 @@ def test_guess_ble_driver_from_name():
     assert guess_ble_driver_from_name("xiaoxiang-bms") == "jbd_ble"
     assert guess_ble_driver_from_name("OverkillSolar") == "jbd_ble"
     assert guess_ble_driver_from_name("LiTime-48V100Ah") == "jbd_ble"
+    assert guess_ble_driver_from_name("", "40:16:AA:BB:CC:DD") == "daly_ble"
     assert guess_ble_driver_from_name("UnknownDevice") == "jk_ble"
 
 
