@@ -12,7 +12,7 @@
   <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png" />
   <link rel="apple-touch-icon" href="/static/icons/icon-192.png" />
   <title>OpenICM — Inverter Controller &amp; Monitor</title>
-  <link rel="stylesheet" href="/static/css/styles.css?v=1.6.3" />
+  <link rel="stylesheet" href="/static/css/styles.css?v=1.6.4" />
   <script src="/static/js/vendor/chart.umd.min.js"></script>
 </head>
 <body>
@@ -1183,6 +1183,7 @@
             </div>
             <div class="btn-row">
               <button type="button" class="btn btn-sm btn-grid" id="btnScanBle" onclick="scanBleBmsDevices()">📡 Scan Bluetooth BMSs</button>
+              <button type="button" class="btn btn-sm btn-danger hidden" id="btnStopScanBle" onclick="stopBleBmsScan()">⏹ Stop Scan</button>
               <button type="button" class="btn btn-sm btn-primary" onclick="addBmsPackRow()">+ Add Battery</button>
             </div>
           </div>
@@ -1345,7 +1346,7 @@
           <p class="muted">Clean-room, open-source inverter &amp; battery controller built for Raspberry Pi and the Voltronic/Axpert community — completely free with no license keys or expiration.</p>
           <div class="about-box">
             <div class="about-item"><span>Application</span><strong>OpenICM</strong></div>
-            <div class="about-item"><span>Version</span><strong id="aboutVersion">v1.6.3</strong></div>
+            <div class="about-item"><span>Version</span><strong id="aboutVersion">v1.6.4</strong></div>
             <div class="about-item"><span>Authored By</span><strong>Gemini</strong></div>
             <div class="about-item"><span>Directed By</span><strong>Russ Edusei</strong></div>
             <div class="about-item"><span>License</span><strong>MIT (Open Source)</strong></div>
@@ -1530,7 +1531,7 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/js/i18n.js?v=1.6.3"></script>
-  <script src="/static/js/app.js?v=1.6.3"></script>
+  <script src="/static/js/i18n.js?v=1.6.4"></script>
+  <script src="/static/js/app.js?v=1.6.4"></script>
 </body>
 </html>

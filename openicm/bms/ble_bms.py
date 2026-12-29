@@ -42,16 +42,21 @@ class _SharedBleLoop:
                 self._thread = t
             return self._loop
 
-    def run(self, coro: Coroutine[Any, Any, _T], timeout: float = 25.0) -> _T:
+    def run(self, coro: Coroutine[Any, Any, _T], timeout: float = 20.0) -> _T:
         loop = self._ensure_started()
+        inner_timeout = max(3.0, timeout - 2.0)
 
         async def _serialized() -> _T:
             assert self._ble_lock is not None
             async with self._ble_lock:
-                return await coro
+                return await asyncio.wait_for(coro, timeout=inner_timeout)
 
         fut = asyncio.run_coroutine_threadsafe(_serialized(), loop)
-        return fut.result(timeout=timeout)
+        try:
+            return fut.result(timeout=timeout)
+        except Exception:
+            fut.cancel()
+            raise
 
 
 _SHARED_BLE = _SharedBleLoop()
@@ -312,6 +317,11 @@ async def scan_ble_bms_devices(timeout: float = 6.0) -> List[Dict[str, Any]]:
     return results
 
 
+def scan_ble_bms_devices_sync(timeout: float = 6.0) -> List[Dict[str, Any]]:
+    """Run BLE scan serialized on the shared BLE event loop with a hard timeout so it never collides with polling."""
+    return _SHARED_BLE.run(scan_ble_bms_devices(timeout=timeout), timeout=max(15.0, float(timeout) + 10.0))
+
+
 class BluetoothBMSDriver(BMSDriver):
     """
     Round-Robin Bluetooth Low Energy (BLE) BMS driver for Raspberry Pi & Linux.
@@ -546,16 +556,18 @@ class BluetoothBMSDriver(BMSDriver):
                 if self.protocol == "daly_ble"
                 else (self._poll_jbd_ble() if self.protocol == "jbd_ble" else self._poll_jk_ble())
             )
-            tel = _SHARED_BLE.run(coro, timeout=25.0)
+            tel = _SHARED_BLE.run(coro, timeout=18.0)
             self._cached_tel = tel
             self._last_success_mono = now
             self._consecutive_failures = 0
             return tel
         except Exception as exc:
             self._consecutive_failures += 1
+            err_lines = str(exc).splitlines()
+            short_err = (err_lines[0] if err_lines else type(exc).__name__)[:80]
             logger.warning(
                 "BLE BMS %s (%s) poll failed (#%d): %s",
-                self.name, self.mac_address, self._consecutive_failures, exc,
+                self.name, self.mac_address, self._consecutive_failures, short_err,
             )
             # Hold last valid readings across brief transient BLE hiccups (up to 3 misses / 120s)
             # so dashboard & BMS tiles never flash to 0 between round-robin cycles.
@@ -565,7 +577,6 @@ class BluetoothBMSDriver(BMSDriver):
                 and (now - self._last_success_mono) < 120.0
             ):
                 return self._cached_tel
-            short_err = str(exc).splitlines()[0][:80]
             return BMSTelemetry(
                 driver=self.driver_name,
                 name=self.name,

@@ -2201,8 +2201,8 @@ function renderSocMethodStatus(info) {
     const online = info.bms_online_count || 0;
     const total = info.bms_total_packs || 0;
     $('socRs485LiveStats').textContent = online > 0
-      ? `✓ ${online} / ${total} RS485 BMS pack(s) online and reporting live SOC`
-      : (total > 0 ? `Waiting for ${total} configured BMS pack(s) to respond` : 'No RS485 BMS packs configured yet');
+      ? `✓ ${online} / ${total} BMS pack(s) online and reporting live SOC`
+      : (total > 0 ? `Waiting for ${total} configured BMS pack(s) to respond` : 'No BMS packs configured yet');
   }
 }
 
@@ -2770,23 +2770,51 @@ async function resumeBlePolling() {
   } catch (e) { showToast(e.message, true); }
 }
 
+let _bleScanController = null;
+let _bleScanTimer = null;
+
+function stopBleBmsScan() {
+  if (_bleScanController) {
+    try { _bleScanController.abort(); } catch (_) {}
+    _bleScanController = null;
+  }
+  clearInterval(_bleScanTimer);
+  _bleScanTimer = null;
+  if ($('btnScanBle')) $('btnScanBle').disabled = false;
+  if ($('btnStopScanBle')) $('btnStopScanBle').classList.add('hidden');
+  if ($('bleScanResults')) {
+    $('bleScanResults').innerHTML = '<div class="muted">⏹ Bluetooth scan stopped.</div>';
+  }
+}
+
 async function scanBleBmsDevices() {
   const box = $('bleScanResults');
   const btn = $('btnScanBle');
+  const stopBtn = $('btnStopScanBle');
   if (!box) return;
+  if (_bleScanController) stopBleBmsScan();
+  _bleScanController = new AbortController();
   box.classList.remove('hidden');
   let elapsed = 0;
   box.innerHTML = '<div class="muted">📡 Scanning nearby Bluetooth BLE devices... (0s)</div>';
-  const scanTimer = setInterval(() => {
+  _bleScanTimer = setInterval(() => {
     elapsed += 1;
     if (box) box.innerHTML = `<div class="muted">📡 Scanning nearby Bluetooth BLE devices... (${elapsed}s)</div>`;
+    if (elapsed >= 22 && _bleScanController) {
+      _bleScanController.abort();
+    }
   }, 1000);
   if (btn) btn.disabled = true;
+  if (stopBtn) stopBtn.classList.remove('hidden');
   try {
-    const res = await api('/api/bms/ble-scan?timeout=6.0', { method: 'POST' });
-    clearInterval(scanTimer);
-    if (!res.ok) {
-      box.innerHTML = `<div class="status-msg">⚠ ${res.error || 'Bluetooth scan unavailable on this host.'}</div>`;
+    const resp = await fetch('/api/bms/ble-scan?timeout=6.0', {
+      method: 'POST',
+      signal: _bleScanController.signal,
+    });
+    const res = await resp.json();
+    clearInterval(_bleScanTimer);
+    if (!resp.ok || !res.ok) {
+      box.innerHTML = `<div class="status-msg">⚠ ${res.detail || res.error || 'Bluetooth scan unavailable on this host.'}</div>`;
       return;
     }
     const devs = (res.devices || []).slice().sort((a, b) => (b.rssi ?? -100) - (a.rssi ?? -100));
@@ -2817,11 +2845,18 @@ async function scanBleBmsDevices() {
       }).join('')}
     `;
   } catch (e) {
-    clearInterval(scanTimer);
-    box.innerHTML = `<div class="status-msg">✗ Bluetooth scan failed: ${e.message}</div>`;
+    clearInterval(_bleScanTimer);
+    if (e && e.name === 'AbortError') {
+      box.innerHTML = '<div class="status-msg">⏹ Bluetooth scan stopped (or timed out). Try again in a few seconds.</div>';
+    } else {
+      box.innerHTML = `<div class="status-msg">✗ Bluetooth scan failed: ${e.message}</div>`;
+    }
   } finally {
-    clearInterval(scanTimer);
+    clearInterval(_bleScanTimer);
+    _bleScanTimer = null;
+    _bleScanController = null;
     if (btn) btn.disabled = false;
+    if (stopBtn) stopBtn.classList.add('hidden');
   }
 }
 

@@ -22,7 +22,7 @@ from openicm import __version__
 from openicm.auth import AuthManager, SESSION_COOKIE_NAME
 from openicm.automation import AutomationEngine, resolve_local_now
 from openicm.bms.base import BMSDriver, BMSTelemetry
-from openicm.bms.ble_bms import BLEAK_AVAILABLE, BluetoothBMSDriver, scan_ble_bms_devices
+from openicm.bms.ble_bms import BLEAK_AVAILABLE, BluetoothBMSDriver, scan_ble_bms_devices_sync
 from openicm.bms.daly import DalyBMSDriver
 from openicm.bms.jk_bms import JKBMSDriver
 from openicm.bms.pylontech import PylontechBMSDriver
@@ -1170,13 +1170,15 @@ async def apply_staged_update():
 
 
 @app.post("/api/bms/ble-scan")
-async def scan_ble_bms():
-    """Scan nearby Bluetooth Low Energy (BLE) BMS packs using Raspberry Pi built-in Bluetooth."""
+async def scan_ble_bms(timeout: float = Query(6.0, ge=2.0, le=12.0)):
+    """Scan nearby Bluetooth Low Energy (BLE) BMS packs using the serialized shared BLE loop."""
     try:
-        devices = await scan_ble_bms_devices(timeout=5.0)
+        devices = await _to_thread(scan_ble_bms_devices_sync, timeout)
         return {"ok": True, "bleak_available": BLEAK_AVAILABLE, "devices": devices}
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        err_lines = str(exc).splitlines()
+        msg = (err_lines[0] if err_lines else type(exc).__name__)
+        raise HTTPException(status_code=400, detail=msg)
 
 
 @app.post("/api/bms/ble-pause")

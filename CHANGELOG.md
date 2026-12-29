@@ -1,5 +1,13 @@
 # OpenICM Changelog
 
+## v1.6.4 (2026-12-29)
+### Critical Stability Fixes
+- **Fixed BLE `TimeoutError` Poll-Loop Crash (`IndexError`):** Empty-message `TimeoutError` exceptions during BLE polling previously crashed the poll loop (`str(exc).splitlines()[0]`), preventing `latest_bms_bank` from populating on multi-pack JK BLE banks. Now handled safely with guaranteed `asyncio.wait_for` lock release inside the shared BLE loop.
+- **Serialized BLE Scanning + Stop Scan Button:** Routed `POST /api/bms/ble-scan` through the same serialized shared BLE event loop with a hard timeout so scanning never deadlocks with active BMS polling, and added a **⏹ Stop Scan** button + automatic 22-second client abort timeout so the elapsed timer can never count to infinity.
+- **Accurate BMS Status Wording:** Updated the High-Accuracy SOC status text from *"RS485 BMS pack(s)"* to **"BMS pack(s)"** so it reads accurately for both Bluetooth BLE and RS485 battery banks.
+
+---
+
 ## v1.6.3 (2026-12-29)
 ### Fixes & New Features
 - **JK BMS Bluetooth BLE Wake-Up Fix:** Sends the JK Device Info wake-up frame (`0x97`) before requesting Cell Info (`0x96`) — verified live on real `JK_B2A24S20P` hardware so multi-pack JK BLE banks stream live cells, SOC, MOSFETs, and temps cleanly.
