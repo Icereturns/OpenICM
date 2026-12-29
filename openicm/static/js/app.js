@@ -25,6 +25,10 @@ let _historyLoadSeq = 0;
 let _battMetaStates = ['Idle'];
 let _battMetaIdx = 0;
 let _battMetaFadeTimer = null;
+let _pvMetaStates = ['Max 11.0 kW'];
+let _pvMetaIdx = 0;
+let _pvMetaFadeTimer = null;
+let latestStatusData = null;
 let tempUnit = (localStorage.getItem('openicm_temp_unit') || 'C').toUpperCase() === 'F' ? 'F' : 'C';
 
 function tempUnitLabel() {
@@ -257,6 +261,7 @@ function connectWS() {
 }
 
 function renderStatus(data) {
+  latestStatusData = data;
   isDevMode = !!data.dev_mode;
   $('siteName').textContent = data.site_name || 'OpenICM';
   if (data.version && $('aboutVersion')) {
@@ -310,7 +315,20 @@ function renderStatus(data) {
   const pvPct = Math.max(0, Math.min(100, (tel.total_pv_w / pvMaxW) * 100));
   $('kpiPvW').textContent = `${Math.round(tel.total_pv_w)} W`;
   $('kpiPvPct').textContent = `${pvPct.toFixed(0)}%`;
-  $('kpiPvMeta').textContent = `Max ${(pvMaxW / 1000).toFixed(1)} kW`;
+  const ts = data.today_solar || {};
+  const peakTodayW = Math.max(Number(ts.peak_pv_w || 0), Number(tel.total_pv_w || 0));
+  const peakStr = peakTodayW >= 1000 ? `${(peakTodayW / 1000).toFixed(2)} kW` : `${Math.round(peakTodayW)} W`;
+  const todayKwhStr = `${Number(ts.pv_kwh || 0).toFixed(1)} kWh`;
+  _pvMetaStates = [
+    `Max ${(pvMaxW / 1000).toFixed(1)} kW`,
+    `Peak today: ${peakStr}`,
+    `Today: ${todayKwhStr}`,
+  ];
+  if (_pvMetaIdx >= _pvMetaStates.length) _pvMetaIdx = 0;
+  const pvMetaEl = $('kpiPvMeta');
+  if (pvMetaEl && !pvMetaEl.classList.contains('meta-fade-out')) {
+    pvMetaEl.textContent = _pvMetaStates[_pvMetaIdx] || _pvMetaStates[0];
+  }
   const pvSide = $('kpiPvSideCol');
   if (pvSide) {
     const pvUnits = (tel.inverters || []).slice(0, 9);
@@ -3538,24 +3556,218 @@ async function bootAuthenticatedApp() {
     setInterval(() => {
       if (activeTab === 'dashboard' && !_liveSliderBusy && currentUser) loadLiveTrends();
     }, 30000);
-    // Smooth breathing fade cycle for Battery status (2-state normally, 3-state with "Learning" while Auto/Hybrid is still learning)
+    // Smooth breathing fade cycle for Battery & Solar PV KPI status lines
     setInterval(() => {
+      if (activeTab !== 'dashboard') return;
       const metaEl = $('kpiBattMeta');
-      if (!metaEl || activeTab !== 'dashboard') return;
-      if (_battMetaStates.length <= 1) {
-        _battMetaIdx = 0;
-        metaEl.classList.remove('meta-fade-out');
-        metaEl.textContent = _battMetaStates[0] || 'Idle';
-        return;
+      if (metaEl) {
+        if (_battMetaStates.length <= 1) {
+          _battMetaIdx = 0;
+          metaEl.classList.remove('meta-fade-out');
+          metaEl.textContent = _battMetaStates[0] || 'Idle';
+        } else {
+          metaEl.classList.add('meta-fade-out');
+          clearTimeout(_battMetaFadeTimer);
+          _battMetaFadeTimer = setTimeout(() => {
+            _battMetaIdx = (_battMetaIdx + 1) % _battMetaStates.length;
+            metaEl.textContent = _battMetaStates[_battMetaIdx] || 'Idle';
+            metaEl.classList.remove('meta-fade-out');
+          }, 560);
+        }
       }
-      metaEl.classList.add('meta-fade-out');
-      clearTimeout(_battMetaFadeTimer);
-      _battMetaFadeTimer = setTimeout(() => {
-        _battMetaIdx = (_battMetaIdx + 1) % _battMetaStates.length;
-        metaEl.textContent = _battMetaStates[_battMetaIdx] || 'Idle';
-        metaEl.classList.remove('meta-fade-out');
-      }, 560);
+      const pvMetaEl = $('kpiPvMeta');
+      if (pvMetaEl && _pvMetaStates.length > 1) {
+        pvMetaEl.classList.add('meta-fade-out');
+        clearTimeout(_pvMetaFadeTimer);
+        _pvMetaFadeTimer = setTimeout(() => {
+          _pvMetaIdx = (_pvMetaIdx + 1) % _pvMetaStates.length;
+          pvMetaEl.textContent = _pvMetaStates[_pvMetaIdx] || _pvMetaStates[0];
+          pvMetaEl.classList.remove('meta-fade-out');
+        }, 560);
+      }
     }, 3600);
+  }
+}
+
+// ---------- Tappable Dashboard KPI Deep-Stats Modal ----------
+function closeKpiStats() {
+  if ($('kpiStatsModal')) $('kpiStatsModal').classList.add('hidden');
+}
+
+function _statRow(label, value) {
+  return `<div class="kpi-stat-kv"><span>${label}</span><strong>${value}</strong></div>`;
+}
+
+async function openKpiStats(kind) {
+  const modal = $('kpiStatsModal');
+  const body = $('kpiStatsBody');
+  const titleEl = $('kpiStatsTitle');
+  const subEl = $('kpiStatsSubtitle');
+  if (!modal || !body) return;
+
+  const titles = {
+    pv: ['Solar PV — Deep Statistics', 'Live MPPT channels, today, 30-day & all-time solar production'],
+    battery: ['Battery & BMS — Deep Statistics', 'Live SOC, Ah tracking, BMS bank health & energy throughput'],
+    grid: ['Grid & Tariff — Deep Statistics', 'Live AC input, tariff automation & grid import history'],
+    load: ['Home Load — Deep Statistics', 'Live AC output, power factor, inverter temps & load history'],
+  };
+  const [t, s] = titles[kind] || ['Detailed Statistics', 'Logged telemetry & history'];
+  if (titleEl) titleEl.textContent = t;
+  if (subEl) subEl.textContent = s;
+  body.innerHTML = '<div class="muted">Loading logged statistics...</div>';
+  modal.classList.remove('hidden');
+
+  let stats = { today: {}, last_30d: {}, all_time: {}, records: {} };
+  try {
+    stats = await api('/api/kpi-stats');
+  } catch (e) {
+    console.error('KPI stats fetch failed:', e);
+  }
+
+  const tel = latestTelemetry || { inverters: [] };
+  const st = latestStatusData || {};
+  const today = stats.today || {};
+  const d30 = stats.last_30d || {};
+  const all = stats.all_time || {};
+  const rec = stats.records || {};
+  const invs = tel.inverters || [];
+
+  if (kind === 'pv') {
+    const pvMaxW = invs.filter(i => i.connected).reduce((sum, i) => sum + (i.max_pv_w || 11000), 0) || 11000;
+    const peakTodayW = Math.max(Number(today.max_pv_w || 0), Number(tel.total_pv_w || 0));
+    const perInvHtml = invs.map(i => `
+      <div class="kpi-stat-section">
+        <h4>${i.name} ${i.connected ? '' : '(Offline)'}</h4>
+        <div class="kpi-stats-grid">
+          ${_statRow('Total PV', `${Math.round(i.total_pv_watts || 0)} W`)}
+          ${_statRow('MPPT 1', `${Number(i.pv1_voltage || 0).toFixed(1)} V · ${Number(i.pv1_current || 0).toFixed(1)} A · ${Math.round(i.pv1_watts || 0)} W`)}
+          ${_statRow('MPPT 2', `${Number(i.pv2_voltage || 0).toFixed(1)} V · ${Number(i.pv2_current || 0).toFixed(1)} A · ${Math.round(i.pv2_watts || 0)} W`)}
+          ${_statRow('Rated PV Max', `${((i.max_pv_w || 11000) / 1000).toFixed(1)} kW`)}
+        </div>
+      </div>
+    `).join('');
+    body.innerHTML = `
+      <div class="kpi-stat-section">
+        <h4>Live &amp; Today (${today.record_date || 'Today'})</h4>
+        <div class="kpi-stats-grid">
+          ${_statRow('Live Solar PV', `${Math.round(tel.total_pv_w || 0)} W (${((Number(tel.total_pv_w || 0) / pvMaxW) * 100).toFixed(1)}%)`)}
+          ${_statRow('Combined Rated Max', `${(pvMaxW / 1000).toFixed(1)} kW`)}
+          ${_statRow('Today Cumulative', `${Number(today.pv_kwh || 0).toFixed(2)} kWh`)}
+          ${_statRow('Peak Solar Today', `${Math.round(peakTodayW)} W (${(peakTodayW / 1000).toFixed(2)} kW)`)}
+        </div>
+      </div>
+      <div class="kpi-stat-section">
+        <h4>30-Day &amp; All-Time Records (${all.days || 0} logged days${all.first_date ? ' since ' + all.first_date : ''})</h4>
+        <div class="kpi-stats-grid">
+          ${_statRow('Last 30 Days Solar', `${Number(d30.pv_kwh || 0).toFixed(1)} kWh`)}
+          ${_statRow('All-Time Solar Total', `${Number(all.pv_kwh || 0).toFixed(1)} kWh`)}
+          ${_statRow('All-Time Peak Power', `${Math.round(rec.peak_pv_w || 0)} W (${rec.peak_pv_date || '--'})`)}
+          ${_statRow('Best Solar Day', `${Number(rec.best_pv_kwh || 0).toFixed(2)} kWh (${rec.best_pv_date || '--'})`)}
+        </div>
+      </div>
+      ${perInvHtml}
+    `;
+  } else if (kind === 'battery') {
+    const soc = st.soc_method || {};
+    const bank = st.bms || latestBms;
+    const bmsHtml = (bank && bank.total_packs > 0) ? `
+      <div class="kpi-stat-section">
+        <h4>BMS Bank (${bank.connected_count || 0} / ${bank.total_packs || 0} Online)</h4>
+        <div class="kpi-stats-grid">
+          ${_statRow('Weighted Bank SOC', `${Number(bank.weighted_soc || 0).toFixed(1)}%`)}
+          ${_statRow('Remaining / Capacity', `${Number(bank.total_remaining_ah || 0).toFixed(1)} / ${Number(bank.total_capacity_ah || 0).toFixed(0)} Ah`)}
+          ${_statRow('Worst Cell Spread', `${Number(bank.max_cell_delta_mv || 0).toFixed(1)} mV`)}
+          ${_statRow('Min / Max Cell V', `${Number(bank.worst_min_cell_v || 0).toFixed(3)} V / ${Number(bank.worst_max_cell_v || 0).toFixed(3)} V`)}
+        </div>
+      </div>
+    ` : '';
+    body.innerHTML = `
+      <div class="kpi-stat-section">
+        <h4>Live Battery &amp; SOC Tracker</h4>
+        <div class="kpi-stats-grid">
+          ${_statRow('Battery SOC', `${Number(tel.battery_soc || 0).toFixed(1)}%`)}
+          ${_statRow('Voltage / Current / Power', `${Number(tel.battery_voltage || 0).toFixed(2)} V · ${Number(tel.battery_amps || 0).toFixed(1)} A · ${Math.round(tel.total_battery_w || 0)} W`)}
+          ${_statRow('Active SOC Source', soc.source_label || soc.mode || '--')}
+          ${_statRow('Tracked / Effective Ah', `${Number(soc.remaining_ah || 0).toFixed(1)} / ${Number(soc.effective_capacity_ah || 0).toFixed(1)} Ah`)}
+          ${_statRow('Learned Capacity', Number(soc.learned_capacity_ah || 0) >= 20 ? `${Number(soc.learned_capacity_ah).toFixed(1)} Ah` : 'Learning...')}
+          ${_statRow('Observed V / A Extremes', `${soc.min_v_seen ?? '--'}–${soc.max_v_seen ?? '--'} V · ${soc.min_a_seen ?? '--'}–${soc.max_a_seen ?? '--'} A`)}
+        </div>
+      </div>
+      ${bmsHtml}
+      <div class="kpi-stat-section">
+        <h4>Today, 30-Day &amp; All-Time Energy Throughput</h4>
+        <div class="kpi-stats-grid">
+          ${_statRow('Today Charged / Discharged', `${Number(today.battery_charge_kwh || 0).toFixed(2)} / ${Number(today.battery_discharge_kwh || 0).toFixed(2)} kWh`)}
+          ${_statRow('Today Min / Max Voltage', `${today.min_batt_v != null ? Number(today.min_batt_v).toFixed(2) : '--'} V / ${today.max_batt_v != null ? Number(today.max_batt_v).toFixed(2) : '--'} V`)}
+          ${_statRow('Today Min / Max SOC', `${today.min_soc != null ? Number(today.min_soc).toFixed(0) : '--'}% / ${today.max_soc != null ? Number(today.max_soc).toFixed(0) : '--'}%`)}
+          ${_statRow('Last 30d Charged / Discharged', `${Number(d30.battery_charge_kwh || 0).toFixed(1)} / ${Number(d30.battery_discharge_kwh || 0).toFixed(1)} kWh`)}
+          ${_statRow('All-Time Charged', `${Number(all.battery_charge_kwh || 0).toFixed(1)} kWh`)}
+          ${_statRow('All-Time Discharged', `${Number(all.battery_discharge_kwh || 0).toFixed(1)} kWh`)}
+        </div>
+      </div>
+    `;
+  } else if (kind === 'grid') {
+    const gridAmps = tel.grid_voltage > 10 ? (tel.total_grid_w / tel.grid_voltage) : 0;
+    const rateTxt = st.current_tariff ? `${Number(st.current_tariff.unit_rate_pence).toFixed(2)} ${st.tariff_unit || 'p/kWh'}` : 'Not configured';
+    body.innerHTML = `
+      <div class="kpi-stat-section">
+        <h4>Live Grid &amp; Tariff Status</h4>
+        <div class="kpi-stats-grid">
+          ${_statRow('Live Grid Power', `${Math.round(tel.total_grid_w || 0)} W`)}
+          ${_statRow('Grid Voltage / Frequency', `${Number(tel.grid_voltage || 0).toFixed(1)} V · ${Number(tel.grid_frequency || 0).toFixed(2)} Hz`)}
+          ${_statRow('Estimated Grid Current', `${gridAmps.toFixed(1)} A`)}
+          ${_statRow('Active Tariff Rate', rateTxt)}
+          ${_statRow('System Mode', tel.system_mode || '--')}
+          ${_statRow('Automation Decision', (st.decision && st.decision.reason) ? st.decision.reason : 'Idle / Manual')}
+        </div>
+      </div>
+      <div class="kpi-stat-section">
+        <h4>Today, 30-Day &amp; All-Time Grid Import</h4>
+        <div class="kpi-stats-grid">
+          ${_statRow('Today Grid Import', `${Number(today.grid_kwh || 0).toFixed(2)} kWh`)}
+          ${_statRow('Today Min / Max Grid V', `${today.min_grid_v != null ? Number(today.min_grid_v).toFixed(1) : '--'} V / ${today.max_grid_v != null ? Number(today.max_grid_v).toFixed(1) : '--'} V`)}
+          ${_statRow('Last 30 Days Import', `${Number(d30.grid_kwh || 0).toFixed(1)} kWh`)}
+          ${_statRow('All-Time Grid Import', `${Number(all.grid_kwh || 0).toFixed(1)} kWh`)}
+          ${_statRow('Highest Import Day', `${Number(rec.high_grid_kwh || 0).toFixed(2)} kWh (${rec.high_grid_date || '--'})`)}
+        </div>
+      </div>
+    `;
+  } else {
+    const totalVa = invs.filter(i => i.connected && i.role !== 'charger_only').reduce((s, i) => s + Number(i.ac_output_apparent_va || 0), 0);
+    const pf = totalVa > 10 ? Math.min(1.0, Number(tel.total_load_w || 0) / totalVa) : 1.0;
+    const loadV = invs.find(i => i.connected && i.ac_output_voltage > 10)?.ac_output_voltage || 0;
+    const loadHz = invs.find(i => i.connected && i.ac_output_frequency > 10)?.ac_output_frequency || 0;
+    const loadA = loadV > 10 ? (Number(tel.total_load_w || 0) / loadV) : 0;
+    const peakLoadToday = Math.max(Number(today.max_load_w || 0), Number(tel.total_load_w || 0));
+    const perInvHtml = invs.map(i =>
+      _statRow(`${i.name}`, `${Math.round(i.ac_output_active_w || 0)} W (${i.load_percent || 0}%) · ${fmtTemp(i.heatsink_temp_c || 0, 0)}`)
+    ).join('');
+    body.innerHTML = `
+      <div class="kpi-stat-section">
+        <h4>Live Home Load</h4>
+        <div class="kpi-stats-grid">
+          ${_statRow('Active Power (W)', `${Math.round(tel.total_load_w || 0)} W`)}
+          ${_statRow('Apparent Power (VA)', `${Math.round(totalVa)} VA (PF ${pf.toFixed(2)})`)}
+          ${_statRow('AC Output V / Hz / A', `${Number(loadV).toFixed(1)} V · ${Number(loadHz).toFixed(2)} Hz · ${loadA.toFixed(1)} A`)}
+          ${_statRow('Max Inverter Temp', fmtTemp(tel.max_temp_c || 0, 1))}
+          ${_statRow('Raspberry Pi CPU Temp', st.pi_temp_c != null ? fmtTemp(st.pi_temp_c, 1) : '--')}
+        </div>
+      </div>
+      <div class="kpi-stat-section">
+        <h4>Today, 30-Day &amp; All-Time Load</h4>
+        <div class="kpi-stats-grid">
+          ${_statRow('Today Home Load', `${Number(today.load_kwh || 0).toFixed(2)} kWh`)}
+          ${_statRow('Peak Load Today', `${Math.round(peakLoadToday)} W (${(peakLoadToday / 1000).toFixed(2)} kW)`)}
+          ${_statRow('Last 30 Days Load', `${Number(d30.load_kwh || 0).toFixed(1)} kWh`)}
+          ${_statRow('All-Time Load Total', `${Number(all.load_kwh || 0).toFixed(1)} kWh`)}
+          ${_statRow('All-Time Peak Load', `${Math.round(rec.peak_load_w || 0)} W (${rec.peak_load_date || '--'})`)}
+        </div>
+      </div>
+      <div class="kpi-stat-section">
+        <h4>Per-Inverter Load &amp; Heatsink Temp</h4>
+        <div class="kpi-stats-grid">${perInvHtml}</div>
+      </div>
+    `;
   }
 }
 

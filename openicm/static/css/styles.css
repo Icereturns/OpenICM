@@ -1330,3 +1330,17 @@ body.theme-dark .learned-cap-box span { color: #fcd34d; }
   border-color: var(--batt);
   box-shadow: 0 0 8px rgba(5,150,105,0.55);
 }
+
+/* Tappable Dashboard KPI Cards + Solar PV Breathing Meta + Deep-Stats Modal */
+.kpi-clickable { cursor: pointer; transition: transform 0.14s ease, box-shadow 0.14s ease; }
+.kpi-clickable:hover { transform: translateY(-2px); box-shadow: 0 8px 22px rgba(15,23,42,0.12); }
+.kpi-clickable:active { transform: translateY(0); }
+#kpiPvMeta { transition: opacity 0.55s ease; }
+#kpiPvMeta.meta-fade-out { opacity: 0; }
+.kpi-stats-body { display: flex; flex-direction: column; gap: 12px; max-height: 70vh; overflow-y: auto; padding-right: 4px; }
+.kpi-stat-section { background: var(--surface-alt, rgba(148,163,184,0.08)); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
+.kpi-stat-section h4 { margin: 0 0 8px 0; font-size: 0.86rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.kpi-stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; }
+.kpi-stat-kv { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding: 6px 8px; border-radius: 6px; background: var(--card-bg); border: 1px solid var(--border); font-size: 0.85rem; }
+.kpi-stat-kv span { color: var(--muted); }
+.kpi-stat-kv strong { text-align: right; color: var(--text); }

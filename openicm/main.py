@@ -246,10 +246,19 @@ class OpenICMRuntime:
         tz_name = str(settings.get("system", {}).get("timezone") or "auto")
         local_now = resolve_local_now(tz_name)
         tz_abbr = local_now.tzname() or ""
+        today_str = local_now.strftime("%Y-%m-%d")
+        now_m = time.monotonic()
+        if not hasattr(self, "_today_solar_cache") or (now_m - getattr(self, "_today_solar_ts", 0.0)) >= 20.0:
+            self._today_solar_cache = self.db.get_today_solar_summary(today_str)
+            self._today_solar_ts = now_m
+        today_solar = dict(self._today_solar_cache)
+        if tel_dict and float(tel_dict.get("total_pv_w") or 0) > today_solar.get("peak_pv_w", 0):
+            today_solar["peak_pv_w"] = round(float(tel_dict["total_pv_w"]), 0)
         return {
             "version": __version__,
             "dev_mode": DEV_MODE,
             "telemetry": tel_dict,
+            "today_solar": today_solar,
             "bms": self.latest_bms_bank,
             "decision": decision,
             "override": override,
@@ -536,6 +545,25 @@ class OpenICMRuntime:
                 pass
 
     async def start(self) -> None:
+        # On Linux/Raspberry Pi, ensure USB autosuspend is disabled on first boot (non-blocking, best-effort)
+        if sys.platform.startswith("linux"):
+            import threading
+
+            def _ensure_usb_awake() -> None:
+                try:
+                    usb_cmd = (
+                        "grep -q 'ATTR{power/control}' /etc/udev/rules.d/99-openicm-usb.rules 2>/dev/null "
+                        "|| echo 'ACTION==\"add\", SUBSYSTEM==\"usb\", ATTR{power/control}=\"on\"' "
+                        "| sudo -n tee -a /etc/udev/rules.d/99-openicm-usb.rules >/dev/null 2>&1; "
+                        "sudo -n udevadm control --reload-rules >/dev/null 2>&1 || true; "
+                        "for f in /sys/bus/usb/devices/*/power/control; do echo on | sudo -n tee \"$f\" >/dev/null 2>&1 || true; done"
+                    )
+                    subprocess.run(["bash", "-c", usb_cmd], timeout=10, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                except Exception:
+                    pass
+
+            threading.Thread(target=_ensure_usb_awake, name="openicm-usb-wake", daemon=True).start()
+
         self.driver.connect()
         for _, _, drv in self.bms_drivers:
             drv.connect()
@@ -572,8 +600,8 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="OpenICM", version=__version__, lifespan=lifespan)
 
-PUBLIC_API_PATHS = {"/api/auth/me", "/api/auth/login", "/api/auth/logout"}
-VIEWER_ALLOWED_GET_PATHS = {"/api/status", "/api/history/trends", "/api/hardware/catalog"}
+PUBLIC_API_PATHS = {"/api/health", "/api/auth/me", "/api/auth/login", "/api/auth/logout"}
+VIEWER_ALLOWED_GET_PATHS = {"/api/status", "/api/kpi-stats", "/api/history/trends", "/api/hardware/catalog"}
 
 
 @app.middleware("http")
@@ -719,6 +747,21 @@ async def serve_manifest():
 @app.get("/sw.js")
 async def serve_service_worker():
     return FileResponse(str(STATIC_DIR / "sw.js"), media_type="application/javascript")
+
+
+@app.get("/api/health")
+async def health_check():
+    """Lightweight unauthenticated health endpoint for openicm-watchdog.service (works even with Login enabled)."""
+    return {"ok": True, "version": __version__}
+
+
+@app.get("/api/kpi-stats")
+async def get_kpi_stats():
+    """Return Today, 30-Day, All-Time, and Record stats for the 4 tappable Dashboard KPI Deep-Stats tiles."""
+    settings = runtime.db.get_settings()
+    tz_name = str(settings.get("system", {}).get("timezone") or "auto")
+    today_str = resolve_local_now(tz_name).strftime("%Y-%m-%d")
+    return runtime.db.get_kpi_deep_stats(today_str)
 
 
 @app.get("/api/status")

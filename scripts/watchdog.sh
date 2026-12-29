@@ -5,12 +5,15 @@ set -u
 
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LOG_FILE="$APP_DIR/data/watchdog.log"
-URL="${1:-http://127.0.0.1:8080/api/status}"
+URL="${1:-http://127.0.0.1:8080/api/health}"
 FAILS=0
 MAX_FAILS=3
 
 mkdir -p "$APP_DIR/data"
 echo "$(date '+%Y-%m-%d %H:%M:%S') OpenICM Watchdog started (monitoring $URL)" >> "$LOG_FILE"
+
+# Startup grace period so multi-inverter USB discovery finishes before first health check
+sleep 20
 
 while true; do
   if curl -fsS --max-time 8 "$URL" >/dev/null 2>&1; then

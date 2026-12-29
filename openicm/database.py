@@ -892,3 +892,103 @@ class Database:
                 return [dict(r) for r in rows]
             finally:
                 conn.close()
+
+    def get_today_solar_summary(self, today_str: str) -> Dict[str, float]:
+        """Lightweight lookup of today's cumulative solar kWh & peak PV W for the Solar KPI breathing display."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT pv_kwh, max_pv_w FROM daily_totals WHERE record_date = ?",
+                    (today_str,),
+                ).fetchone()
+                if not row:
+                    return {"pv_kwh": 0.0, "peak_pv_w": 0.0}
+                return {
+                    "pv_kwh": round(float(row["pv_kwh"] or 0.0), 2),
+                    "peak_pv_w": round(float(row["max_pv_w"] or 0.0), 0),
+                }
+            finally:
+                conn.close()
+
+    def get_kpi_deep_stats(self, today_str: str) -> Dict[str, Any]:
+        """Return comprehensive Today, 30-Day, All-Time, and Record stats for the 4 tappable KPI Deep-Stats tiles."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                today_row = conn.execute(
+                    "SELECT * FROM daily_totals WHERE record_date = ?",
+                    (today_str,),
+                ).fetchone()
+                today = dict(today_row) if today_row else {
+                    "record_date": today_str,
+                    "grid_kwh": 0.0, "load_kwh": 0.0, "pv_kwh": 0.0,
+                    "solar_used_kwh": 0.0, "battery_charge_kwh": 0.0, "battery_discharge_kwh": 0.0,
+                    "max_pv_w": 0.0, "max_load_w": 0.0,
+                    "min_batt_v": None, "max_batt_v": None,
+                    "min_soc": None, "max_soc": None,
+                    "min_grid_v": None, "max_grid_v": None,
+                    "max_inv_temp": None,
+                }
+
+                row_30 = conn.execute(
+                    """
+                    SELECT
+                        COUNT(*) AS days,
+                        COALESCE(SUM(pv_kwh), 0) AS pv_kwh,
+                        COALESCE(SUM(load_kwh), 0) AS load_kwh,
+                        COALESCE(SUM(grid_kwh), 0) AS grid_kwh,
+                        COALESCE(SUM(battery_charge_kwh), 0) AS battery_charge_kwh,
+                        COALESCE(SUM(battery_discharge_kwh), 0) AS battery_discharge_kwh,
+                        COALESCE(MAX(max_pv_w), 0) AS max_pv_w,
+                        COALESCE(MAX(max_load_w), 0) AS max_load_w
+                    FROM daily_totals
+                    WHERE record_date >= date(?, '-29 days')
+                    """,
+                    (today_str,),
+                ).fetchone()
+
+                row_all = conn.execute(
+                    """
+                    SELECT
+                        COUNT(*) AS days,
+                        MIN(record_date) AS first_date,
+                        COALESCE(SUM(pv_kwh), 0) AS pv_kwh,
+                        COALESCE(SUM(load_kwh), 0) AS load_kwh,
+                        COALESCE(SUM(grid_kwh), 0) AS grid_kwh,
+                        COALESCE(SUM(battery_charge_kwh), 0) AS battery_charge_kwh,
+                        COALESCE(SUM(battery_discharge_kwh), 0) AS battery_discharge_kwh
+                    FROM daily_totals
+                    """
+                ).fetchone()
+
+                rec_peak_pv = conn.execute(
+                    "SELECT record_date, max_pv_w FROM daily_totals ORDER BY max_pv_w DESC LIMIT 1"
+                ).fetchone()
+                rec_best_pv_day = conn.execute(
+                    "SELECT record_date, pv_kwh FROM daily_totals ORDER BY pv_kwh DESC LIMIT 1"
+                ).fetchone()
+                rec_peak_load = conn.execute(
+                    "SELECT record_date, max_load_w FROM daily_totals ORDER BY max_load_w DESC LIMIT 1"
+                ).fetchone()
+                rec_high_grid = conn.execute(
+                    "SELECT record_date, grid_kwh FROM daily_totals ORDER BY grid_kwh DESC LIMIT 1"
+                ).fetchone()
+
+                return {
+                    "today": today,
+                    "last_30d": dict(row_30) if row_30 else {},
+                    "all_time": dict(row_all) if row_all else {},
+                    "records": {
+                        "peak_pv_w": round(float(rec_peak_pv["max_pv_w"] or 0), 0) if rec_peak_pv else 0,
+                        "peak_pv_date": rec_peak_pv["record_date"] if rec_peak_pv else "--",
+                        "best_pv_kwh": round(float(rec_best_pv_day["pv_kwh"] or 0), 2) if rec_best_pv_day else 0,
+                        "best_pv_date": rec_best_pv_day["record_date"] if rec_best_pv_day else "--",
+                        "peak_load_w": round(float(rec_peak_load["max_load_w"] or 0), 0) if rec_peak_load else 0,
+                        "peak_load_date": rec_peak_load["record_date"] if rec_peak_load else "--",
+                        "high_grid_kwh": round(float(rec_high_grid["grid_kwh"] or 0), 2) if rec_high_grid else 0,
+                        "high_grid_date": rec_high_grid["record_date"] if rec_high_grid else "--",
+                    },
+                }
+            finally:
+                conn.close()

@@ -1,5 +1,14 @@
 # OpenICM Changelog
 
+## v1.6.8 (2026-12-29)
+### New Features & Fixes
+- **Fixed Watchdog 60-Second Restart Loop When Login Is Enabled (`scripts/watchdog.sh`, `/api/health`):** Added a public unauthenticated `/api/health` endpoint and pointed `openicm-watchdog.service` to it (with a 20-second startup grace period) so enabling User Accounts never triggers `401 Unauthorized` watchdog restarts.
+- **First-Boot Linux USB Autosuspend Check (`openicm/main.py`):** Automatically ensures `ATTR{power/control}="on"` is in `/etc/udev/rules.d/99-openicm-usb.rules` and wakes all USB ports on Linux startup so existing installations receive the USB sleep fix automatically after updating.
+- **Solar PV KPI Breathing Status:** Gently cycles the Solar PV subtitle through **`Max XX.X kW`** → **`Peak today: X.XX kW`** → **`Today: XX.X kWh`**.
+- **Tappable Dashboard KPI Deep-Stats Tiles:** Tap any of the 4 Dashboard KPI cards (**Solar PV**, **Battery**, **Grid**, **Home Load**) to open a dismissible Deep-Stats modal displaying live per-inverter MPPT/load breakdowns, BMS bank health, today's totals/peaks, 30-day totals, all-time totals, and all-time records (also available in read-only Viewer tablet mode).
+
+---
+
 ## v1.6.7 (2026-12-29)
 ### Cross-Family Resilience & Update Improvements
 - **PI18, PI17 & PI16 Driver Parity (`voltronic_pi18.py`, `voltronic_pi16_pi17.py`):**
