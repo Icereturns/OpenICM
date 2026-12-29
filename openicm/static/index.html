@@ -12,7 +12,7 @@
   <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png" />
   <link rel="apple-touch-icon" href="/static/icons/icon-192.png" />
   <title>OpenICM — Inverter Controller &amp; Monitor</title>
-  <link rel="stylesheet" href="/static/css/styles.css?v=1.6.2" />
+  <link rel="stylesheet" href="/static/css/styles.css?v=1.6.3" />
   <script src="/static/js/vendor/chart.umd.min.js"></script>
 </head>
 <body>
@@ -1116,6 +1116,13 @@
                   <label for="setLanguage">Language (30 Languages)</label>
                   <select id="setLanguage" class="touch-input" onchange="onLanguageChange(this.value)"></select>
                 </div>
+                <div class="field">
+                  <label for="setTempUnit">Temperature Unit</label>
+                  <select id="setTempUnit" class="touch-input" onchange="onTempUnitChange(this.value)">
+                    <option value="C">Celsius (°C)</option>
+                    <option value="F">Fahrenheit (°F)</option>
+                  </select>
+                </div>
               </div>
               <div class="field-row">
                 <label class="toggle-row"><input type="checkbox" id="uiReducedMotion" onchange="toggleReducedMotion(this.checked)" /><span>Reduced Motion (Disable Chart Animations for Local Pi Display)</span></label>
@@ -1338,7 +1345,7 @@
           <p class="muted">Clean-room, open-source inverter &amp; battery controller built for Raspberry Pi and the Voltronic/Axpert community — completely free with no license keys or expiration.</p>
           <div class="about-box">
             <div class="about-item"><span>Application</span><strong>OpenICM</strong></div>
-            <div class="about-item"><span>Version</span><strong id="aboutVersion">v1.6.2</strong></div>
+            <div class="about-item"><span>Version</span><strong id="aboutVersion">v1.6.3</strong></div>
             <div class="about-item"><span>Authored By</span><strong>Gemini</strong></div>
             <div class="about-item"><span>Directed By</span><strong>Russ Edusei</strong></div>
             <div class="about-item"><span>License</span><strong>MIT (Open Source)</strong></div>
@@ -1523,7 +1530,7 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/js/i18n.js?v=1.6.2"></script>
-  <script src="/static/js/app.js?v=1.6.2"></script>
+  <script src="/static/js/i18n.js?v=1.6.3"></script>
+  <script src="/static/js/app.js?v=1.6.3"></script>
 </body>
 </html>

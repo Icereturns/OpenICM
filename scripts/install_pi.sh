@@ -87,8 +87,38 @@ for boot_cfg in /boot/firmware/config.txt /boot/config.txt; do
 done
 sudo systemctl enable --now bluetooth 2>/dev/null || true
 
-# 5. Install & start OpenICM systemd service + health-check watchdog
-echo "[5/5] Installing & starting OpenICM background service..."
+# 5. Ensure data directory ownership, create Desktop shortcuts, and start OpenICM services
+echo "[5/5] Finalizing permissions, Desktop icons & starting OpenICM service..."
+mkdir -p "$APP_DIR/data"
+sudo chown -R "$USER_NAME:$USER_NAME" "$APP_DIR"
+
+if [ -d "$USER_HOME/Desktop" ]; then
+  command -v zenity >/dev/null 2>&1 || sudo apt-get install -y -qq zenity 2>/dev/null || true
+  cat <<DESK_EOF > "$USER_HOME/Desktop/OpenICM Dashboard.desktop"
+[Desktop Entry]
+Type=Application
+Name=OpenICM Dashboard
+Comment=Open OpenICM Solar Inverter & Battery Controller
+Exec=xdg-open http://127.0.0.1:8080
+Icon=$APP_DIR/openicm/static/icons/icon-192.png
+Terminal=false
+Categories=Utility;
+DESK_EOF
+  cat <<DESK_EOF > "$USER_HOME/Desktop/OpenICM Migrate & Revert.desktop"
+[Desktop Entry]
+Type=Application
+Name=OpenICM Migrate & Revert
+Comment=Migrate from Legacy ICM or Emergency Revert
+Exec=$APP_DIR/scripts/control_panel.sh
+Icon=$APP_DIR/openicm/static/icons/icon-192.png
+Terminal=false
+Categories=Utility;
+DESK_EOF
+  chmod +x "$USER_HOME/Desktop/OpenICM Dashboard.desktop" "$USER_HOME/Desktop/OpenICM Migrate & Revert.desktop"
+  sudo chown "$USER_NAME:$USER_NAME" "$USER_HOME/Desktop/OpenICM Dashboard.desktop" "$USER_HOME/Desktop/OpenICM Migrate & Revert.desktop" 2>/dev/null || true
+  echo "  Installed Desktop icons: 'OpenICM Dashboard' and 'OpenICM Migrate & Revert'"
+fi
+
 sed -e "s|__APP_DIR__|$APP_DIR|g" -e "s|__USER__|$USER_NAME|g" \
     "$APP_DIR/scripts/openicm.service" | sudo tee /etc/systemd/system/openicm.service >/dev/null
 sed -e "s|__APP_DIR__|$APP_DIR|g" \

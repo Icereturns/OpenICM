@@ -1,5 +1,17 @@
 # OpenICM Changelog
 
+## v1.6.3 (2026-12-29)
+### Fixes & New Features
+- **JK BMS Bluetooth BLE Wake-Up Fix:** Sends the JK Device Info wake-up frame (`0x97`) before requesting Cell Info (`0x96`) — verified live on real `JK_B2A24S20P` hardware so multi-pack JK BLE banks stream live cells, SOC, MOSFETs, and temps cleanly.
+- **Daly BMS `137°C` Temperature Fix:** Filters out unused Daly `0x96` sensor padding bytes (like `177` → `137°C`) to realistic battery temperatures (`-20°C..85°C`) with `0x92` fallback.
+- **Global Celsius / Fahrenheit (`°C` / `°F`) Picker:** Added a Temperature Unit selector in Settings that converts every temperature across the Dashboard, Inverters, Battery & BMS, and History Temperature chart.
+- **Clear Battery Alarm Labels:** Fixed BMS alarms displaying as `[Inverter -3] BMS_SOC_L` — they now display cleanly as **`[Battery 3] BMS_SOC_L`**.
+- **Read-Only MAC Addresses for Discovered / Connected BLE BMSs:** Locks Bluetooth MAC addresses once discovered via Scan or connected (while keeping manual entry editable when adding an unlisted BMS via *+ Add Battery*).
+- **Unique Sequential Inverter Auto-Naming:** Fixed `Scan & Auto-Bind` occasionally naming two inverters `Inverter 1`.
+- **1-Line Pi Installer Permissions & Desktop Icons (`scripts/install_pi.sh`):** Automatically creates `~/OpenICM/data`, sets `chown -R` ownership (preventing SQLite read-only/permission errors on fresh installs), and installs both clickable Raspberry Pi Desktop shortcuts (**OpenICM Dashboard** and **OpenICM Migrate & Revert**).
+
+---
+
 ## v1.6.2 (2026-12-28)
 ### New Features & Stability Fixes
 - **True 1-Line Raspberry Pi Installer (`scripts/install_pi.sh`):** Updated `README.md` with a single copy-and-paste command (`curl -sSL https://raw.githubusercontent.com/Icereturns/OpenICM/main/scripts/install_pi.sh | bash`) that automatically downloads the latest OpenICM release from GitHub into `~/OpenICM`, creates `.venv`, configures USB & Pi Bluetooth (`dtparam=krnbt=on`), and starts OpenICM — no manual downloading or version-number editing required.

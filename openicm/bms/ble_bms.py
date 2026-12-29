@@ -90,7 +90,12 @@ JBD_SERVICE_UUID = "0000ff00-0000-1000-8000-00805f9b34fb"
 JBD_NOTIFY_UUID = "0000ff01-0000-1000-8000-00805f9b34fb"
 JBD_WRITE_UUID = "0000ff02-0000-1000-8000-00805f9b34fb"
 
-# JK BLE request frame: Request Cell Info (0x96)
+# JK BLE request frames: Device Info wake-up (0x97) & Cell Info (0x96)
+JK_BLE_REQ_DEVICE_INFO = bytes([
+    0xAA, 0x55, 0x90, 0xEB, 0x97, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x11,
+])
 JK_BLE_REQ_CELL_INFO = bytes([
     0xAA, 0x55, 0x90, 0xEB, 0x96, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -362,11 +367,14 @@ class BluetoothBMSDriver(BMSDriver):
             if pos != -1 and len(buf) - pos >= 210:
                 done_ev.set()
 
-        async with BleakClient(self.mac_address, timeout=8.0) as client:
+        async with BleakClient(self.mac_address, timeout=10.0) as client:
             await client.start_notify(JK_CHAR_UUID, _on_notify)
+            # Send Device Info (0x97) wake-up first — required by JK BLE firmwares before 0x96 replies
+            await client.write_gatt_char(JK_CHAR_UUID, JK_BLE_REQ_DEVICE_INFO, response=False)
+            await asyncio.sleep(0.6)
             await client.write_gatt_char(JK_CHAR_UUID, JK_BLE_REQ_CELL_INFO, response=False)
             try:
-                await asyncio.wait_for(done_ev.wait(), timeout=4.0)
+                await asyncio.wait_for(done_ev.wait(), timeout=4.5)
             except asyncio.TimeoutError:
                 pass
             await client.stop_notify(JK_CHAR_UUID)
@@ -403,7 +411,7 @@ class BluetoothBMSDriver(BMSDriver):
 
         async with BleakClient(self.mac_address, timeout=8.0) as client:
             await client.start_notify(DALY_NOTIFY_UUID, _on_notify)
-            for cmd in (0x90, 0x93, 0x95, 0x96, 0x98):
+            for cmd in (0x90, 0x92, 0x93, 0x95, 0x96, 0x98):
                 await client.write_gatt_char(DALY_WRITE_UUID, build_daly_request(cmd), response=False)
                 await asyncio.sleep(0.25)
             await asyncio.sleep(0.3)
@@ -411,6 +419,7 @@ class BluetoothBMSDriver(BMSDriver):
 
         tel = BMSTelemetry(driver=self.driver_name, name=self.name, connected=False, capacity_ah=self.capacity_ah)
         cell_data_frames: List[bytes] = []
+        fallback_92_temps: List[float] = []
         for fr in frames:
             validated = validate_daly_frame(fr)
             if not validated:
@@ -422,6 +431,14 @@ class BluetoothBMSDriver(BMSDriver):
                 tel.pack_voltage = soc_d["pack_voltage"]
                 tel.pack_current = soc_d["pack_current"]
                 tel.soc = soc_d["soc"]
+            elif cmd == 0x92:
+                # 0x92: max temp (byte 0), min temp (byte 2), offset -40 C
+                t_max = payload[0] - 40
+                t_min = payload[2] - 40
+                if -20 <= t_max <= 85:
+                    fallback_92_temps.append(round(float(t_max), 1))
+                if -20 <= t_min <= 85 and t_min != t_max:
+                    fallback_92_temps.append(round(float(t_min), 1))
             elif cmd == 0x93:
                 mos_d = parse_daly_93(payload)
                 tel.charge_mos_on = mos_d["charge_mos_on"]
@@ -430,12 +447,17 @@ class BluetoothBMSDriver(BMSDriver):
             elif cmd == 0x95:
                 cell_data_frames.append(payload)
             elif cmd == 0x96:
-                temps = [round(float(b - 40), 1) for b in payload[1:] if 0 < b < 180]
+                # Filter strictly to realistic battery temps (-20 C .. 85 C => raw 20..125)
+                # Rejects unused Daly sensor padding bytes (e.g. 177 -> 137 C!)
+                temps = [round(float(b - 40), 1) for b in payload[1:] if 20 <= b <= 125]
                 if temps:
                     tel.temperatures_c = temps
                     tel.mos_temp_c = temps[0]
             elif cmd == 0x98:
                 tel.alarms = parse_daly_98_alarms(payload)
+        if not tel.temperatures_c and fallback_92_temps:
+            tel.temperatures_c = fallback_92_temps
+            tel.mos_temp_c = fallback_92_temps[0]
         if cell_data_frames:
             tel.cell_voltages = parse_daly_95_frames(cell_data_frames, self.cell_count)
         return tel

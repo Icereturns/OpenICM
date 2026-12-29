@@ -25,6 +25,27 @@ let _historyLoadSeq = 0;
 let _battMetaStates = ['Idle'];
 let _battMetaIdx = 0;
 let _battMetaFadeTimer = null;
+let tempUnit = (localStorage.getItem('openicm_temp_unit') || 'C').toUpperCase() === 'F' ? 'F' : 'C';
+
+function tempUnitLabel() {
+  return tempUnit === 'F' ? '°F' : '°C';
+}
+
+function toDisplayTemp(c) {
+  const n = Number(c);
+  if (!Number.isFinite(n)) return 0;
+  return tempUnit === 'F' ? (n * 9 / 5 + 32) : n;
+}
+
+function fmtTemp(c, decimals = 1) {
+  return `${toDisplayTemp(c).toFixed(decimals)} ${tempUnitLabel()}`;
+}
+
+function formatAlarmSource(inverterId, shortForm = false) {
+  const id = Number(inverterId || 0);
+  if (id < 0) return shortForm ? `Bat ${Math.abs(id)}` : `Battery ${Math.abs(id)}`;
+  return shortForm ? `Inv ${id}` : `Inverter ${id}`;
+}
 let trendHours = Math.max(1, Math.min(24, parseInt(localStorage.getItem('openicm_trend_hours') || '24', 10) || 24));
 let livePanOffsetHrs = 0; // 0 = pinned to latest; >0 = hours back from latest end
 let cachedLiveTrends = [];
@@ -366,7 +387,7 @@ function renderStatus(data) {
   // 4. Home Load right-hand Volts/Amps/Hertz column + progressive pastel utilization bar
   // Exclude charger_only units from the load % denominator so standalone chargers don't dilute Home Load %
   $('kpiLoadW').textContent = `${Math.round(tel.total_load_w)} W`;
-  $('kpiLoadMeta').textContent = `Max temp: ${tel.max_temp_c.toFixed(0)} °C`;
+  $('kpiLoadMeta').textContent = `Max temp: ${fmtTemp(tel.max_temp_c, 0)}`;
   const loadBearingInvs = connectedInvs.filter(i => i.role !== 'charger_only');
   const activeLoadInvs = loadBearingInvs.length ? loadBearingInvs : connectedInvs;
   const outVolts = activeLoadInvs.length
@@ -401,7 +422,7 @@ function renderStatus(data) {
     banner.classList.remove('hidden');
     badge.classList.remove('hidden');
     badge.textContent = String(alarms.length);
-    $('alarmBannerText').textContent = `${alarms.length} Active Alarm(s): ${alarms.map(a => `[Inv ${a.inverter_id}] ${a.code} ${a.description}`).join(' | ')}`;
+    $('alarmBannerText').textContent = `${alarms.length} Active Alarm(s): ${alarms.map(a => `[${formatAlarmSource(a.inverter_id, true)}] ${a.code} ${a.description}`).join(' | ')}`;
   } else {
     banner.classList.add('hidden');
     badge.classList.add('hidden');
@@ -414,7 +435,7 @@ function renderStatus(data) {
   } else {
     alarmList.innerHTML = alarms.map(a => `
       <div class="alarm-item ${a.severity}">
-        <div><strong>[Inverter ${a.inverter_id}] ${a.code}</strong> — ${a.description}</div>
+        <div><strong>[${formatAlarmSource(a.inverter_id, false)}] ${a.code}</strong> — ${a.description}</div>
         <span class="pill">${a.severity.toUpperCase()}</span>
       </div>
     `).join('');
@@ -503,7 +524,7 @@ function renderDashboardInverterCards(tel) {
         <div class="inv-stat"><span>Grid</span><strong>${Math.round(inv.grid_watts)} W</strong></div>
         <div class="inv-stat"><span>Priority</span><strong>${inv.output_priority}</strong></div>
         <div class="inv-stat"><span>Charger</span><strong>${inv.charger_priority.replace(/_/g, ' ')}</strong></div>
-        <div class="inv-stat"><span>Temp / AC Max</span><strong>${inv.heatsink_temp_c}°C / ${inv.max_ac_charge_amps}A</strong></div>
+        <div class="inv-stat"><span>Temp / AC Max</span><strong>${fmtTemp(inv.heatsink_temp_c, 0)} / ${inv.max_ac_charge_amps}A</strong></div>
       </div>
     </div>
   `;
@@ -590,8 +611,8 @@ function renderBmsPanel(bank) {
     ? `Min: ${Number(bms.min_cell_v).toFixed(3)} V · Max: ${Number(bms.max_cell_v).toFixed(3)} V · Delta: ${Number(bms.cell_delta_mv).toFixed(1)} mV`
     : 'This BMS protocol does not report individual cell voltages (pack-level telemetry only).';
 
-  const temps = (bms.temperatures_c || []).map((t, i) => `T${i + 1}: ${Number(t).toFixed(1)}°C`).join(' · ');
-  $('bmsTempSummary').textContent = `MOS: ${Number(bms.mos_temp_c || 0).toFixed(1)}°C${temps ? ' · ' + temps : ''}`;
+  const temps = (bms.temperatures_c || []).map((t, i) => `T${i + 1}: ${fmtTemp(t, 1)}`).join(' · ');
+  $('bmsTempSummary').textContent = `MOS: ${fmtTemp(bms.mos_temp_c || 0, 1)}${temps ? ' · ' + temps : ''}`;
 
   const bmsAlarms = bank.alarms || [];
   $('bmsAlarmsList').innerHTML = bmsAlarms.length === 0
@@ -665,8 +686,8 @@ function renderInverterDeepDive(tel) {
     else if ((inv.alarms || []).length > 0) dotCls = 'warn';
     const act = inv.inverter_id === selectedInverterId ? 'active' : '';
     const sub = inv.role === 'charger_only'
-      ? `Chg ${Math.round(inv.grid_watts)}W · ${inv.heatsink_temp_c}°C`
-      : `${Math.round(inv.ac_output_active_w)}W · ${inv.heatsink_temp_c}°C`;
+      ? `Chg ${Math.round(inv.grid_watts)}W · ${fmtTemp(inv.heatsink_temp_c, 0)}`
+      : `${Math.round(inv.ac_output_active_w)}W · ${fmtTemp(inv.heatsink_temp_c, 0)}`;
     return `<button class="inv-chip ${act}" onclick="selectInverterChip(${inv.inverter_id})">
       <span class="dot ${dotCls}"></span>
       <span>Inv ${inv.inverter_id}</span>
@@ -724,7 +745,7 @@ function renderInverterDeepDive(tel) {
         <span class="k">Charge / Discharge Amps</span><span class="v">+${inv.battery_charge_amps.toFixed(1)} A / -${inv.battery_discharge_amps.toFixed(1)} A</span>
         <span class="k">Net Battery Power</span><span class="v">${Math.round(inv.battery_watts)} W</span>
         <span class="k">Battery SOC</span><span class="v">${inv.battery_soc.toFixed(1)} %</span>
-        <span class="k">Heatsink Temperature</span><span class="v">${inv.heatsink_temp_c.toFixed(1)} °C</span>
+        <span class="k">Heatsink Temperature</span><span class="v">${fmtTemp(inv.heatsink_temp_c, 1)}</span>
         <span class="k">Output / Charger Priority</span><span class="v">${inv.output_priority} / ${inv.charger_priority}</span>
         <span class="k">Max AC / Total Charge</span><span class="v">${inv.max_ac_charge_amps} A / ${inv.max_total_charge_amps} A</span>
         <span class="k">Bulk / Float Voltage</span><span class="v">${inv.bulk_voltage.toFixed(1)} V / ${inv.float_voltage.toFixed(1)} V</span>
@@ -1451,11 +1472,11 @@ function renderTempHistoryChart() {
         sortedIds.forEach((id, idx) => {
           const col = invPalette[idx % invPalette.length];
           datasets.push({
-            label: `Inverter ${id} (°C)`,
+            label: `Inverter ${id} (${tempUnitLabel()})`,
             data: items.map(it => {
               try {
                 const m = it.inv_temps_json ? JSON.parse(it.inv_temps_json) : {};
-                return m[id] != null ? Number(m[id]) : null;
+                return m[id] != null ? Number(toDisplayTemp(m[id]).toFixed(1)) : null;
               } catch (_) { return null; }
             }),
             borderColor: col,
@@ -1468,8 +1489,8 @@ function renderTempHistoryChart() {
         });
       } else {
         datasets.push({
-          label: 'Inverter Max Temp (°C)',
-          data: items.map(it => it.max_inv_temp != null ? Number(it.max_inv_temp) : null),
+          label: `Inverter Max Temp (${tempUnitLabel()})`,
+          data: items.map(it => it.max_inv_temp != null ? Number(toDisplayTemp(it.max_inv_temp).toFixed(1)) : null),
           borderColor: '#ef4444',
           backgroundColor: fill ? 'rgba(239,68,68,0.16)' : '#ef4444',
           fill,
@@ -1481,13 +1502,13 @@ function renderTempHistoryChart() {
     } else if (tempInvMode.startsWith('inv_')) {
       const targetId = tempInvMode.slice(4);
       datasets.push({
-        label: `Inverter ${targetId} (°C)`,
+        label: `Inverter ${targetId} (${tempUnitLabel()})`,
         data: items.map(it => {
           try {
             const m = it.inv_temps_json ? JSON.parse(it.inv_temps_json) : {};
-            if (m[targetId] != null) return Number(m[targetId]);
+            if (m[targetId] != null) return Number(toDisplayTemp(m[targetId]).toFixed(1));
           } catch (_) {}
-          return it.max_inv_temp != null ? Number(it.max_inv_temp) : null;
+          return it.max_inv_temp != null ? Number(toDisplayTemp(it.max_inv_temp).toFixed(1)) : null;
         }),
         borderColor: '#ef4444',
         backgroundColor: fill ? 'rgba(239,68,68,0.16)' : '#ef4444',
@@ -1498,10 +1519,10 @@ function renderTempHistoryChart() {
       });
     } else {
       datasets.push({
-        label: 'Inverter Temp Avg/Max (°C)',
+        label: `Inverter Temp Avg/Max (${tempUnitLabel()})`,
         data: items.map(it => {
           const v = it.avg_inv_temp != null ? it.avg_inv_temp : it.max_inv_temp;
-          return v != null ? Number(v) : null;
+          return v != null ? Number(toDisplayTemp(v).toFixed(1)) : null;
         }),
         borderColor: '#ef4444',
         backgroundColor: fill ? 'rgba(239,68,68,0.16)' : '#ef4444',
@@ -1515,8 +1536,8 @@ function renderTempHistoryChart() {
 
   if (tempToggles.pi) {
     datasets.push({
-      label: 'Raspberry Pi CPU (°C)',
-      data: items.map(it => it.max_pi_temp != null ? Number(it.max_pi_temp) : null),
+      label: `Raspberry Pi CPU (${tempUnitLabel()})`,
+      data: items.map(it => it.max_pi_temp != null ? Number(toDisplayTemp(it.max_pi_temp).toFixed(1)) : null),
       borderColor: '#0284c7',
       backgroundColor: fill ? 'rgba(2,132,199,0.16)' : '#0284c7',
       fill,
@@ -1528,8 +1549,8 @@ function renderTempHistoryChart() {
 
   if (tempToggles.batt) {
     datasets.push({
-      label: 'Battery Temp (°C)',
-      data: items.map(it => it.max_batt_temp != null ? Number(it.max_batt_temp) : null),
+      label: `Battery Temp (${tempUnitLabel()})`,
+      data: items.map(it => it.max_batt_temp != null ? Number(toDisplayTemp(it.max_batt_temp).toFixed(1)) : null),
       borderColor: '#10b981',
       backgroundColor: fill ? 'rgba(16,185,129,0.16)' : '#10b981',
       fill,
@@ -1901,7 +1922,7 @@ async function loadDayDetail(dateStr) {
         `Peak PV: ${Math.round(d.max_pv_w || 0)}W`,
         d.min_soc != null ? `SOC: ${Math.round(d.min_soc)}%–${Math.round(d.max_soc || 0)}%` : null,
         d.min_batt_v != null ? `Batt: ${Number(d.min_batt_v).toFixed(1)}V–${Number(d.max_batt_v || 0).toFixed(1)}V` : null,
-        d.max_inv_temp != null ? `Max Temp: ${Number(d.max_inv_temp).toFixed(0)}°C` : null,
+        d.max_inv_temp != null ? `Max Temp: ${fmtTemp(d.max_inv_temp, 0)}` : null,
       ].filter(Boolean);
       $('dayDetailStats').textContent = parts.join(' · ');
     } else {
@@ -2295,6 +2316,9 @@ async function loadSettings() {
     const langCode = sys.language || localStorage.getItem('openicm_lang') || 'en';
     if (window.populateLanguageSelector) window.populateLanguageSelector($('setLanguage'), langCode);
     if (window.applyLanguage) window.applyLanguage(langCode);
+    tempUnit = String(sys.temp_unit || localStorage.getItem('openicm_temp_unit') || 'C').toUpperCase() === 'F' ? 'F' : 'C';
+    localStorage.setItem('openicm_temp_unit', tempUnit);
+    if ($('setTempUnit')) $('setTempUnit').value = tempUnit;
     if ($('uiReducedMotion')) $('uiReducedMotion').checked = localStorage.getItem('openicm_reduced_motion') === '1';
     if ($('uiForceScrollDock')) $('uiForceScrollDock').checked = localStorage.getItem('openicm_force_scroll') === '1';
     const hw = s.hardware || {};
@@ -2336,6 +2360,7 @@ async function loadSettings() {
       cell_count: p.cell_count || 16,
       capacity_ah: p.capacity_ah || 360,
       address: p.address ?? idx,
+      mac_locked: !!p.mac_locked,
     }));
     renderBmsPackRows();
     $('mqttHost').value = mq.host || '127.0.0.1';
@@ -2659,8 +2684,14 @@ function renderBmsPackRows() {
     $('bmsPackRows').innerHTML = '<div class="muted">No BMS packs configured (using inverter battery estimate). Click "+ Add Battery" to add packs.</div>';
     return;
   }
+  const connectedBleAddrs = new Set(
+    ((latestBms && latestBms.packs) || [])
+      .filter(pk => pk.connected && isBleBmsDriver(pk.driver))
+      .map(pk => String(pk.pack_id))
+  );
   $('bmsPackRows').innerHTML = bmsPacksConfig.map((p, idx) => {
     const isBle = isBleBmsDriver(p.driver);
+    const macLocked = isBle && (!!p.mac_locked || connectedBleAddrs.has(String(p.id || idx + 1)));
     return `
     <div class="bms-pack-row">
       <div class="reorder-btns">
@@ -2679,7 +2710,7 @@ function renderBmsPackRows() {
         <option value="victron_vedirect" ${p.driver === 'victron_vedirect' ? 'selected' : ''}>Victron BMV/Shunt</option>
         <option value="seplos_pace" ${p.driver === 'seplos_pace' ? 'selected' : ''}>Seplos/Pace/Narada</option>
       </select>
-      <input type="text" class="touch-input" value="${p.port}" onchange="bmsPacksConfig[${idx}].port = this.value" placeholder="${isBle ? 'AA:BB:CC:DD:EE:FF' : '/dev/ttyUSB' + (idx + 2)}" title="${isBle ? 'Bluetooth MAC Address' : 'Serial Port'}" />
+      <input type="text" class="touch-input" value="${p.port}" ${macLocked ? 'readonly style="opacity:0.75;cursor:not-allowed;"' : ''} onchange="bmsPacksConfig[${idx}].port = this.value" placeholder="${isBle ? 'AA:BB:CC:DD:EE:FF' : '/dev/ttyUSB' + (idx + 2)}" title="${macLocked ? 'Locked Bluetooth MAC (discovered/connected)' : (isBle ? 'Bluetooth MAC Address (manual entry)' : 'Serial Port')}" />
       <input type="number" class="touch-input" value="${isBle ? 0 : p.baudrate}" ${isBle ? 'disabled style="opacity:0.45;"' : ''} onchange="bmsPacksConfig[${idx}].baudrate = parseInt(this.value,10)||9600" title="${isBle ? 'Not used for Bluetooth BLE' : 'Baud Rate'}" />
       <input type="number" class="touch-input" value="${p.cell_count}" min="4" max="32" onchange="bmsPacksConfig[${idx}].cell_count = parseInt(this.value,10)||16" title="Cells (e.g. 16)" />
       <input type="number" class="touch-input" value="${p.capacity_ah}" onchange="bmsPacksConfig[${idx}].capacity_ah = parseFloat(this.value)||280; renderBmsPackRows();" title="Capacity (Ah)" />
@@ -2803,13 +2834,14 @@ function addScannedBlePack(address, name, driver) {
   const n = bmsPacksConfig.length + 1;
   bmsPacksConfig.push({
     id: n,
-    name: name && name !== 'Unnamed BLE' ? name : `BLE Battery ${n}`,
+    name: name && !name.startsWith('Unnamed BLE') ? name : `BLE Battery ${n}`,
     driver: driver || 'jk_ble',
     port: address,
     baudrate: 0,
     cell_count: 16,
     capacity_ah: 280,
     address: 0,
+    mac_locked: true,
   });
   renderBmsPackRows();
   showToast(`Added ${name} (${address}) — click "Save BMS Bank Settings" to connect`);
@@ -2981,6 +3013,7 @@ async function saveBmsSettings() {
     cell_count: parseInt(p.cell_count, 10) || 16,
     capacity_ah: parseFloat(p.capacity_ah) || 280,
     address: parseInt(p.address, 10) || 0,
+    mac_locked: !!p.mac_locked,
   }));
   try {
     await api('/api/settings', {
@@ -3486,6 +3519,23 @@ function onLanguageChange(code) {
     body: JSON.stringify({ system: { language: code } }),
   }).catch(() => {});
   showToast('Language updated');
+}
+
+function onTempUnitChange(unit) {
+  tempUnit = String(unit || 'C').toUpperCase() === 'F' ? 'F' : 'C';
+  localStorage.setItem('openicm_temp_unit', tempUnit);
+  api('/api/settings', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ system: { temp_unit: tempUnit } }),
+  }).catch(() => {});
+  if (latestTelemetry) {
+    renderDashboardInverterCards(latestTelemetry);
+    if (activeTab === 'inverters') renderInverterDeepDive(latestTelemetry);
+  }
+  if (latestBms && activeTab === 'bms') renderBmsPanel(latestBms);
+  if (lastHistoryData) renderTemperatureHistoryChart(lastHistoryData);
+  showToast(`Temperature unit set to ${tempUnitLabel()}`);
 }
 
 // ---------- Init ----------

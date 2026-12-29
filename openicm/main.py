@@ -1017,6 +1017,7 @@ async def discover_hardware(auto_pin: bool = Query(False)):
         model_spec = get_model_spec(detected_model) if detected_model else None
 
         new_invs = []
+        used_names = set()
         for idx, item in enumerate(found):
             sn = item["serial_number"]
             item_model = item.get("guessed_model") or detected_model or hw.get("model") or "mks_5k"
@@ -1026,12 +1027,23 @@ async def discover_hardware(auto_pin: bool = Query(False)):
                 entry["port"] = item["port"]
                 entry["transport"] = item["transport"]
                 entry["model"] = item_model
+                cand_name = str(entry.get("name") or "").strip()
+                if not cand_name or cand_name.lower() in used_names:
+                    cand_name = f"Inverter {idx + 1}{qmn_tag}"
+                entry["name"] = cand_name
+                used_names.add(cand_name.lower())
                 new_invs.append(entry)
             else:
+                n = idx + 1
+                cand_name = f"Inverter {n}{qmn_tag}"
+                while cand_name.lower() in used_names:
+                    n += 1
+                    cand_name = f"Inverter {n}{qmn_tag}"
+                used_names.add(cand_name.lower())
                 new_invs.append(
                     {
                         "id": idx + 1,
-                        "name": f"Inverter {idx + 1}{qmn_tag}",
+                        "name": cand_name,
                         "role": "main",
                         "model": item_model,
                         "serial_number": sn,
