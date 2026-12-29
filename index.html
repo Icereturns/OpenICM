@@ -1,0 +1,1537 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#2563eb" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="OpenICM" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="/static/icons/icon-192.png" />
+  <title>OpenICM — Inverter Controller &amp; Monitor</title>
+  <link rel="stylesheet" href="/static/css/styles.css?v=1.6.6" />
+  <script src="/static/js/vendor/chart.umd.min.js"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-dot" id="connDot"></div>
+        <div>
+          <h1 id="siteName">My Solar System</h1>
+          <div class="subline" id="subStatus">Connecting...</div>
+        </div>
+      </div>
+      <div class="app-center-title" aria-label="OpenICM Solar Controller">
+        <svg class="solar-mark" viewBox="0 0 28 28" width="36" height="36" fill="none" aria-hidden="true">
+          <circle cx="14" cy="14" r="5.5" fill="url(#sunGrad)" />
+          <g stroke="url(#sunGrad)" stroke-width="2" stroke-linecap="round">
+            <line x1="14" y1="2.5" x2="14" y2="5.5" />
+            <line x1="14" y1="22.5" x2="14" y2="25.5" />
+            <line x1="2.5" y1="14" x2="5.5" y2="14" />
+            <line x1="22.5" y1="14" x2="25.5" y2="14" />
+            <line x1="5.8" y1="5.8" x2="7.9" y2="7.9" />
+            <line x1="20.1" y1="20.1" x2="22.2" y2="22.2" />
+            <line x1="22.2" y1="5.8" x2="20.1" y2="7.9" />
+            <line x1="7.9" y1="20.1" x2="5.8" y2="22.2" />
+          </g>
+          <defs>
+            <linearGradient id="sunGrad" x1="3" y1="3" x2="25" y2="25" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#f59e0b" />
+              <stop offset="100%" stop-color="#ea580c" />
+            </linearGradient>
+          </defs>
+        </svg>
+        <span class="app-wordmark"><span class="wm-light">Open</span><span class="wm-accent">ICM</span></span>
+        <span class="wm-tagline">Solar Control</span>
+      </div>
+      <div class="topbar-pills">
+        <span class="pill pill-mode" id="pillMode">--</span>
+        <span class="pill pill-tariff" id="pillTariff" onclick="showTariffPillStatus()" title="Automation status">Tariff: --</span>
+        <button type="button" class="pill pill-update hidden" id="githubUpdatePill" onclick="jumpToSoftwareUpdate()" title="New OpenICM release available on GitHub">⬆ Update</button>
+        <span class="pill pill-clock" id="pillClock">--:--</span>
+        <button class="theme-toggle" id="helpAboutBtn" onclick="openHelpAbout()">
+          <svg class="ui-ico" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <circle cx="12" cy="12" r="10" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.8"/>
+            <circle cx="12" cy="7.5" r="1.4" fill="#0284c7"/>
+            <line x1="12" y1="11.2" x2="12" y2="16.8" stroke="#0284c7" stroke-width="2.4" stroke-linecap="round"/>
+          </svg>
+          Help &amp; About
+        </button>
+        <button class="theme-toggle" id="themeToggleBtn" onclick="toggleTheme()"></button>
+        <button class="theme-toggle hidden" id="userAuthBtn" onclick="logoutUser()" title="Sign out of current account"></button>
+      </div>
+    </header>
+
+    <!-- Persistent Active Alarm Banner -->
+    <div id="alarmBanner" class="alarm-banner hidden" onclick="switchTab('inverters')">
+      <svg class="ui-ico" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" fill="#fef3c7" stroke="#dc2626" stroke-width="2"/>
+        <line x1="12" y1="9" x2="12" y2="13.5" stroke="#dc2626" stroke-width="2.2" stroke-linecap="round"/>
+        <circle cx="12" cy="17" r="1.2" fill="#dc2626"/>
+      </svg>
+      <span id="alarmBannerText">Active inverter alarm</span>
+      <span class="alarm-action">Tap to inspect →</span>
+    </div>
+
+    <!-- Navigation Bar (Touch-Friendly with Full-Color Built-in SVG Icons) -->
+    <nav class="nav-tabs" id="navTabs">
+      <button class="nav-btn active" data-tab="dashboard">
+        <svg class="ui-ico" viewBox="0 0 24 24" fill="none" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" fill="#fbbf24" stroke="#d97706" stroke-width="1.8" stroke-linejoin="round"/></svg>
+        <span>Dashboard</span>
+      </button>
+      <button class="nav-btn" data-tab="bms">
+        <svg class="ui-ico" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="2" y="6.5" width="17.5" height="11" rx="2.2" fill="#d1fae5" stroke="#059669" stroke-width="1.8"/><rect x="4.5" y="9" width="3.2" height="6" rx="0.8" fill="#10b981"/><rect x="9" y="9" width="3.2" height="6" rx="0.8" fill="#10b981"/><rect x="13.5" y="9" width="3.2" height="6" rx="0.8" fill="#10b981"/><rect x="19.8" y="10" width="2.4" height="4" rx="0.8" fill="#059669"/></svg>
+        <span>Battery &amp; BMS</span>
+      </button>
+      <button class="nav-btn" data-tab="schedule">
+        <svg class="ui-ico" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="9.2" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.8"/><polyline points="12 6.8 12 12 16 14.2" stroke="#d97706" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span>Schedule &amp; Tariffs</span>
+      </button>
+      <button class="nav-btn" data-tab="history">
+        <svg class="ui-ico" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3.5" y="12" width="4" height="8" rx="1" fill="#38bdf8"/><rect x="10" y="5" width="4" height="15" rx="1" fill="#8b5cf6"/><rect x="16.5" y="9" width="4" height="11" rx="1" fill="#f59e0b"/><line x1="2" y1="20.5" x2="22" y2="20.5" stroke="#64748b" stroke-width="1.8" stroke-linecap="round"/></svg>
+        <span>History</span>
+      </button>
+      <button class="nav-btn" data-tab="inverters">
+        <svg class="ui-ico" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" fill="#fed7aa" stroke="#ea580c" stroke-width="1.8" stroke-linejoin="round"/></svg>
+        <span>Inverters &amp; Alarms</span>
+        <span id="navAlarmBadge" class="badge hidden">0</span>
+      </button>
+      <button class="nav-btn" data-tab="settings">
+        <svg class="ui-ico" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" fill="#e2e8f0" stroke="#475569" stroke-width="1.7"/><circle cx="12" cy="12" r="3.2" fill="#38bdf8" stroke="#0284c7" stroke-width="1.6"/></svg>
+        <span>Settings &amp; Import</span>
+      </button>
+    </nav>
+
+    <!-- Main Content -->
+    <main class="main-content">
+
+      <!-- TAB 1: DASHBOARD -->
+      <section id="tab-dashboard" class="tab-panel active">
+        <div class="kpi-grid">
+          <div class="kpi-card kpi-pv kpi-with-bar">
+            <div class="kpi-util-bar" id="kpiPvBar"></div>
+            <div class="kpi-load-inner">
+              <div class="kpi-load-main">
+                <div class="kpi-label">Solar PV <span class="kpi-pct-tag" id="kpiPvPct">0%</span></div>
+                <div class="kpi-value" id="kpiPvW">0 W</div>
+                <div class="kpi-meta" id="kpiPvMeta">MPPT 1 + 2</div>
+              </div>
+              <div class="kpi-side-col" id="kpiPvSideCol">
+                <div class="kpi-side-item"><span class="kpi-side-label">Inv 1</span><strong>0 W</strong></div>
+                <div class="kpi-side-item"><span class="kpi-side-label">Inv 2</span><strong>0 W</strong></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="kpi-card kpi-batt kpi-with-bar">
+            <div class="kpi-util-bar" id="kpiBattBar"></div>
+            <div class="kpi-load-inner">
+              <div class="kpi-load-main">
+                <div class="kpi-label">Battery</div>
+                <div class="kpi-value" id="kpiBattSoc">--%</div>
+                <div class="kpi-meta" id="kpiBattMeta">Idle</div>
+              </div>
+              <div class="kpi-side-col">
+                <div class="kpi-side-item"><span class="kpi-side-label">Volts</span><strong id="kpiBattV">0.0 V</strong></div>
+                <div class="kpi-side-item"><span class="kpi-side-label">Amps</span><strong id="kpiBattA">0.0 A</strong></div>
+                <div class="kpi-side-item"><span class="kpi-side-label">Watts</span><strong id="kpiBattW">0 W</strong></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="kpi-card kpi-grid-pwr kpi-with-bar">
+            <div class="kpi-util-bar" id="kpiGridBar"></div>
+            <div class="kpi-load-inner">
+              <div class="kpi-load-main">
+                <div class="kpi-label">Grid <span class="kpi-pct-tag" id="kpiGridPct">0%</span></div>
+                <div class="kpi-value" id="kpiGridW">0 W</div>
+                <div class="kpi-meta" id="kpiGridMeta">Standby</div>
+              </div>
+              <div class="kpi-side-col">
+                <div class="kpi-side-item"><span class="kpi-side-label">Volts</span><strong id="kpiGridV">0.0 V</strong></div>
+                <div class="kpi-side-item"><span class="kpi-side-label">Amps</span><strong id="kpiGridA">0.0 A</strong></div>
+                <div class="kpi-side-item"><span class="kpi-side-label">Hertz</span><strong id="kpiGridHz">0.0 Hz</strong></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="kpi-card kpi-load kpi-with-bar">
+            <div class="kpi-util-bar" id="kpiLoadBar"></div>
+            <div class="kpi-load-inner">
+              <div class="kpi-load-main">
+                <div class="kpi-label">Home Load <span class="kpi-pct-tag" id="kpiLoadPct">0%</span></div>
+                <div class="kpi-value" id="kpiLoadW">0 W</div>
+                <div class="kpi-meta" id="kpiLoadMeta">Max temp: -- °C</div>
+              </div>
+              <div class="kpi-side-col">
+                <div class="kpi-side-item"><span class="kpi-side-label">Volts</span><strong id="kpiLoadV">0.0 V</strong></div>
+                <div class="kpi-side-item"><span class="kpi-side-label">Amps</span><strong id="kpiLoadA">0.0 A</strong></div>
+                <div class="kpi-side-item"><span class="kpi-side-label">Hertz</span><strong id="kpiLoadHz">0.0 Hz</strong></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Live Power Flow Chart (Directly below KPI status bar) -->
+        <div class="card">
+          <div class="card-header">
+            <h2 id="liveTrendHeading">Live Power Flow (Last 24h)</h2>
+            <button class="btn btn-sm btn-secondary" onclick="loadLiveTrends()">Refresh</button>
+          </div>
+          <div class="chart-controls-bar mb">
+            <div class="trend-slider-wrap" id="livePanWrap">
+              <span class="muted">Scan Window:</span>
+              <button type="button" class="btn btn-sm btn-secondary" id="livePanPrevBtn" onclick="nudgeLivePan(-1)" title="Earlier hour">◀</button>
+              <input type="range" id="livePanSlider" class="trend-slider" min="0" max="23" step="1" value="23" oninput="onLivePanSlide(this.value)" onchange="onLivePanSlide(this.value)" />
+              <button type="button" class="btn btn-sm btn-secondary" id="livePanNextBtn" onclick="nudgeLivePan(1)" title="Later hour">▶</button>
+              <span class="pill" id="livePanLabel">Full 24h</span>
+            </div>
+            <div class="trend-slider-wrap">
+              <span class="muted">1h</span>
+              <input type="range" id="trendHoursSlider" class="trend-slider" min="1" max="24" step="1" value="24" oninput="onTrendHoursSlide(this.value)" onchange="onTrendHoursSlide(this.value)" />
+              <span class="muted">24h</span>
+              <span class="pill" id="trendHoursLabel">24h</span>
+            </div>
+          </div>
+          <div class="chart-wrap">
+            <canvas id="liveTrendChart"></canvas>
+          </div>
+        </div>
+
+        <!-- Automation & Quick Override Bar -->
+        <div class="card" id="dashboardOverrideCard">
+          <div class="card-header">
+            <div>
+              <h2>Automation &amp; Quick Override</h2>
+              <div class="muted" id="decisionReason">Evaluating schedule...</div>
+            </div>
+            <span class="pill" id="decisionSourceBadge">AUTO</span>
+          </div>
+          <div class="override-controls" id="overrideControlsBar">
+            <select id="overrideDuration" class="touch-input">
+              <option value="30">30 mins</option>
+              <option value="60" selected>1 hour</option>
+              <option value="120">2 hours</option>
+              <option value="240">4 hours</option>
+            </select>
+            <button class="btn btn-grid" onclick="triggerOverride('GRID', 'UTILITY_AND_SOLAR', 60)">Force Grid + Charge</button>
+            <button class="btn btn-warn" onclick="triggerOverride('GRID', 'SOLAR_ONLY', null)">Force Grid Only (No AC Charge)</button>
+            <button class="btn btn-sbu" onclick="triggerOverride('SBU', 'SOLAR_ONLY', null)">Force Battery (SBU)</button>
+            <button class="btn btn-secondary" onclick="clearOverride()">Return to Auto</button>
+          </div>
+        </div>
+
+        <!-- Per-Inverter Summary Cards -->
+        <div id="inverterCards" class="inv-grid"></div>
+      </section>
+
+      <!-- TAB: BATTERY & BMS -->
+      <section id="tab-bms" class="tab-panel">
+        <!-- Total Bank Overview -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 id="bmsBankTitle">Battery Bank Overview</h2>
+              <div class="muted" id="bmsBankSubtitle">Waiting for BMS data...</div>
+            </div>
+            <span class="pill pill-tariff" id="bmsBankCountPill">0 / 0 Packs Online</span>
+          </div>
+          <div class="kpi-grid kpi-grid-5">
+            <div class="kpi-mini"><span class="muted">Bank Weighted SOC</span><strong id="bmsBankSoc">--%</strong></div>
+            <div class="kpi-mini"><span class="muted">Avg Bank Voltage</span><strong id="bmsBankV">-- V</strong></div>
+            <div class="kpi-mini"><span class="muted">Total Bank Current / Power</span><strong id="bmsBankI">-- A</strong></div>
+            <div class="kpi-mini"><span class="muted">Total Remaining / Capacity</span><strong id="bmsBankAh">-- Ah</strong></div>
+            <div class="kpi-mini"><span class="muted">Worst Cell Delta</span><strong id="bmsBankDelta">-- mV</strong></div>
+          </div>
+        </div>
+
+        <!-- Battery Percentage (SOC) Calculation Method -->
+        <div class="card" id="socMethodCard">
+          <div class="card-header">
+            <div>
+              <h2>Battery Percentage (SOC) Calculation Method</h2>
+              <div class="muted" id="socMethodActiveSummary">Choose how OpenICM determines your battery state of charge</div>
+            </div>
+            <button class="btn btn-primary btn-sm" onclick="saveSocMethodSettings()">💾 Save SOC Method</button>
+          </div>
+
+          <div class="soc-method-grid">
+            <!-- 1. RED: Voltage -->
+            <label class="soc-option soc-option-red" id="socOptVoltage" onclick="selectSocMethod('voltage')">
+              <div class="soc-opt-head">
+                <input type="radio" name="socModeRadio" id="socRadioVoltage" value="voltage" />
+                <span class="soc-badge soc-badge-red">Low Accuracy</span>
+              </div>
+              <h3>Battery Percentage Calculated by Voltage <span class="soc-warn-paren">(This is wildly inaccurate)</span></h3>
+              <p class="muted">Estimates battery % from terminal voltage alone. Voltage sags under heavy load and spikes during charging, and LiFePO4 batteries have a very flat voltage curve.</p>
+            </label>
+
+            <!-- 2. AMBER: Capacity Used (Coulomb Counter + Auto/Hybrid) -->
+            <label class="soc-option soc-option-amber" id="socOptCoulomb" onclick="selectSocMethod('coulomb')">
+              <div class="soc-opt-head">
+                <input type="radio" name="socModeRadio" id="socRadioCoulomb" value="coulomb" />
+                <span class="soc-badge soc-badge-amber">Medium Accuracy</span>
+              </div>
+              <h3>Battery Calculated by Capacity Used</h3>
+              <p class="muted">Tracks Amp-Hours (Ah) drawn out of the battery and Amp-Hours put back in from grid or solar.</p>
+              <div class="soc-coulomb-fields" onclick="event.stopPropagation()">
+                <div class="field">
+                  <label for="socCoulombChemistry">Battery Chemistry</label>
+                  <select id="socCoulombChemistry" class="touch-input">
+                    <option value="lifepo4">LiFePO4 (Lithium Iron Phosphate)</option>
+                    <option value="nmc">NMC (Lithium Nickel Manganese Cobalt)</option>
+                    <option value="lead_acid">Lead-Acid / AGM / Gel</option>
+                  </select>
+                </div>
+                <div class="field" style="margin-top:6px;">
+                  <label for="socCoulombAh">Battery Bank Capacity (Ah) <span class="muted">(Day-1 guide — Auto/Hybrid replaces this once learned)</span></label>
+                  <input type="number" id="socCoulombAh" class="touch-input" min="0" max="10000" step="10" placeholder="e.g. 200, 400, 725 (0 = Auto)" />
+                </div>
+                <div class="learned-cap-box">
+                  <span>Learned Capacity</span>
+                  <strong id="socLearnedCapVal">Learning...</strong>
+                </div>
+                <label class="toggle-row" style="margin-top:6px;">
+                  <input type="checkbox" id="socCoulombHybrid" checked />
+                  <span>Auto / Hybrid Learning — learns real usable Ah between Back-to-Battery &amp; Back-to-Grid</span>
+                </label>
+                <div class="coulomb-stats-lines" id="socCoulombLiveStats">
+                  <div><strong>Tracked:</strong> <span id="socStatTracked">-- / -- Ah</span></div>
+                  <div><strong>Seen V:</strong> <span id="socStatSeenV">--</span></div>
+                  <div><strong>Seen A:</strong> <span id="socStatSeenA">--</span></div>
+                </div>
+                <div class="btn-row" style="margin-top:8px;">
+                  <button type="button" class="btn btn-sm btn-secondary" onclick="calibrateSocFull()">✓ Mark Battery 100% Full</button>
+                </div>
+              </div>
+            </label>
+
+            <!-- 3. GREEN: RS485 BMS Communications -->
+            <label class="soc-option soc-option-green" id="socOptRs485" onclick="selectSocMethod('rs485')">
+              <div class="soc-opt-head">
+                <input type="radio" name="socModeRadio" id="socRadioRs485" value="rs485" />
+                <span class="soc-badge soc-badge-green">Best Accuracy</span>
+              </div>
+              <h3>RS485 / Bluetooth Communications with the Actual BMS</h3>
+              <p class="muted">Reads exact state of charge, cell voltages, MOSFET status, and temperatures directly from your BMS (Daly, JK, JBD/Overkill/LiTime, Pylontech, Seplos, Victron) over RS485 / USB or Bluetooth BLE.</p>
+              <div class="muted" id="socRs485LiveStats" style="font-size:0.82rem;margin-top:6px;">BMS Status: Checking packs...</div>
+              <div class="btn-row" style="margin-top:8px;" onclick="event.stopPropagation()">
+                <button type="button" class="btn btn-sm btn-secondary" onclick="switchTab('settings')">⚙ Configure BMS Packs</button>
+              </div>
+            </label>
+          </div>
+        </div>
+
+        <!-- Bluetooth BLE BMS Quick Pause/Resume Bar (visible when BLE packs are configured) -->
+        <div class="card ble-control-bar hidden" id="bleControlBar">
+          <div class="card-header" style="margin-bottom:0;">
+            <div>
+              <div class="title-with-pill">
+                <h2 style="margin:0;">Bluetooth BLE BMS</h2>
+                <span class="pill" id="bleStatusPill">Active</span>
+              </div>
+              <div class="muted" id="bleControlStatus">Round-robin polling active — battery stays free between polls for your phone app.</div>
+            </div>
+            <div class="btn-row">
+              <button type="button" class="btn btn-sm btn-secondary" id="btnPauseBle" onclick="pauseBlePolling(5)">⏸ Pause Bluetooth (5m)</button>
+              <button type="button" class="btn btn-sm btn-primary hidden" id="btnResumeBle" onclick="resumeBlePolling()">▶ Resume Now</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Per-Battery Pack Selector + Selected Pack Details -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 id="bmsTitle">Individual Battery Pack Inspector</h2>
+              <div class="muted" id="bmsSubtitle">Tap any battery pack below to inspect its cells, MOSFETs, and temperatures</div>
+            </div>
+            <div class="topbar-pills">
+              <span class="pill" id="bmsChgMos">Charge MOS: --</span>
+              <span class="pill" id="bmsDisMos">Discharge MOS: --</span>
+              <span class="pill" id="bmsBalPill">Balance: --</span>
+            </div>
+          </div>
+
+          <div id="bmsSelectorBar" class="inv-selector-bar"></div>
+
+          <div class="kpi-grid kpi-grid-5">
+            <div class="kpi-mini"><span class="muted">Pack SOC / SOH</span><strong id="bmsSoc">--%</strong></div>
+            <div class="kpi-mini"><span class="muted">Pack Voltage</span><strong id="bmsPackV">-- V</strong></div>
+            <div class="kpi-mini"><span class="muted">Pack Current / Power</span><strong id="bmsPackI">-- A</strong></div>
+            <div class="kpi-mini"><span class="muted">Cell Delta (Spread)</span><strong id="bmsDeltaMv">-- mV</strong></div>
+            <div class="kpi-mini"><span class="muted">Remaining / Cycles</span><strong id="bmsRemAh">-- Ah</strong></div>
+          </div>
+
+          <div class="card-header mt">
+            <div class="muted" id="bmsCellSummary">Min: -- V · Max: -- V · Delta: -- mV</div>
+            <div class="muted" id="bmsTempSummary">MOS Temp: -- °C · Cell Temps: --</div>
+          </div>
+          <div class="chart-wrap">
+            <canvas id="bmsCellChart"></canvas>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>BMS Protection &amp; Alarms (All Packs)</h2>
+          <div id="bmsAlarmsList" class="alarm-list">
+            <div class="ok-box">✓ All battery packs healthy — no active cell or pack protection alarms.</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: SCHEDULE & TARIFFS -->
+      <section id="tab-schedule" class="tab-panel">
+        <!-- Dynamic Tariff Price Chart -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Upcoming Half-Hour Electricity Rates</h2>
+              <div class="muted" id="tariffChartSub">Configure Octopus Energy or an Open JSON API below</div>
+            </div>
+            <div class="btn-row">
+              <span class="pill pill-tariff hidden" id="plannedGridHoursPill">Planned Grid: 0.0 hrs</span>
+              <button class="btn btn-primary" onclick="refreshTariffsNow()">↻ Fetch Live Rates</button>
+            </div>
+          </div>
+          <div class="chart-wrap chart-sm">
+            <canvas id="tariffChart"></canvas>
+          </div>
+        </div>
+
+        <!-- 48 Half-Hour Slot Editor -->
+        <div class="card" id="schedule48Card">
+          <div class="card-header">
+            <div>
+              <h2>48 Half-Hour Static Schedule (Fallback / Fixed)</h2>
+              <div class="muted">Tap any 30-min slot to cycle: <span class="tag tag-sbu">SBU</span> → <span class="tag tag-grid-chg">Grid+Chg</span> → <span class="tag tag-grid">Grid Only</span></div>
+            </div>
+            <div class="btn-row">
+              <button class="btn btn-sm btn-secondary" onclick="presetSchedule('sbu')">All SBU</button>
+              <button class="btn btn-sm btn-secondary" onclick="presetSchedule('offpeak')">00:00–06:00 Grid+Chg</button>
+              <button class="btn btn-sm btn-primary" onclick="saveSchedule()">💾 Save 48 Slots</button>
+            </div>
+          </div>
+          <div id="slotGrid" class="slot-grid"></div>
+        </div>
+
+        <!-- Dynamic Tariff Rules & Provider Setup -->
+        <div class="two-col">
+          <div class="card">
+            <h2>Smart Automation Rules</h2>
+            <div class="form-grid">
+              <div class="auto-mode-group" id="autoModeGroup">
+                <label class="auto-mode-opt" id="autoModeOptOff" onclick="selectAutomationMode('off')">
+                  <input type="radio" name="autoModeRadio" id="autoModeOff" value="off" onchange="selectAutomationMode('off')" />
+                  <span><strong>OFF</strong> (OpenICM is monitoring the system only)</span>
+                </label>
+                <label class="auto-mode-opt" id="autoModeOptScheduled" onclick="selectAutomationMode('scheduled')">
+                  <input type="radio" name="autoModeRadio" id="autoModeScheduled" value="scheduled" onchange="selectAutomationMode('scheduled')" />
+                  <span><strong>Scheduled</strong> (use the above schedule)</span>
+                </label>
+                <label class="auto-mode-opt" id="autoModeOptDynamic" onclick="selectAutomationMode('dynamic')">
+                  <input type="radio" name="autoModeRadio" id="autoModeDynamic" value="dynamic" onchange="selectAutomationMode('dynamic')" />
+                  <span><strong>Dynamic Tariff</strong> (API Driven)</span>
+                </label>
+                <label class="auto-mode-opt" id="autoModeOptDynamicFallback" onclick="selectAutomationMode('dynamic_fallback')">
+                  <input type="radio" name="autoModeRadio" id="autoModeDynamicFallback" value="dynamic_fallback" onchange="selectAutomationMode('dynamic_fallback')" />
+                  <span><strong>Dynamic Tariff</strong> (API Driven — 48 Slot Schedule Fallback if API Offline)</span>
+                </label>
+              </div>
+              <div id="dynamicTariffRulesGroup" class="form-grid">
+                <div class="field">
+                  <label>Cheap Price Threshold (Switch to Grid + Charge ≤)</label>
+                  <input type="number" step="0.5" id="autoCheapThresh" class="touch-input" />
+                </div>
+                <div class="field">
+                  <label>Cheap Slot AC Charge Current (A)</label>
+                  <input type="number" step="5" id="autoCheapAmps" class="touch-input" />
+                </div>
+                <div class="field">
+                  <label>Plunge / Negative Price Threshold (≤)</label>
+                  <input type="number" step="0.5" id="autoPlungeThresh" class="touch-input" />
+                </div>
+                <div class="field">
+                  <label>Plunge Slot AC Charge Current (A)</label>
+                  <input type="number" step="5" id="autoPlungeAmps" class="touch-input" />
+                </div>
+                <div class="field">
+                  <label>Auto-Pick Cheapest N Half-Hour Slots/Day (0 = Off)</label>
+                  <input type="number" min="0" max="48" id="autoCheapestN" class="touch-input" />
+                </div>
+              </div>
+              <label class="toggle-row">
+                <input type="checkbox" id="autoSocGuard" />
+                <span>Enable Battery SOC Guardrails</span>
+              </label>
+              <div class="field-row">
+                <div class="field">
+                  <label>Switch to Grid SOC ≤ (%)</label>
+                  <input type="number" min="5" max="90" id="autoSocGrid" class="touch-input" />
+                </div>
+                <div class="field">
+                  <label>Stop AC Charge SOC ≥ (%)</label>
+                  <input type="number" min="20" max="100" id="autoSocStop" class="touch-input" />
+                </div>
+              </div>
+            </div>
+            <div class="btn-row mt">
+              <button class="btn btn-primary" onclick="saveAutomationSettings()">💾 Save Automation Rules</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2>Tariff API Provider (UK &amp; Worldwide)</h2>
+            <div class="form-grid">
+              <div class="field">
+                <label>Provider</label>
+                <select id="tariffProvider" class="touch-input" onchange="toggleTariffProviderFields()">
+                  <option value="octopus">Octopus Energy (UK)</option>
+                  <option value="generic_json">Open Generic JSON API (Worldwide)</option>
+                  <option value="none">Disabled (Static 48-Slot Only)</option>
+                </select>
+              </div>
+
+              <!-- Octopus Fields -->
+              <div id="octopusFields" class="sub-fields">
+                <div class="field">
+                  <label>Octopus Mode</label>
+                  <select id="octoMode" class="touch-input" onchange="toggleOctopusMode()">
+                    <option value="public">Public Tariff Code (No API Key Needed)</option>
+                    <option value="account">My Octopus Account (Account # + API Key)</option>
+                  </select>
+                </div>
+                <div id="octoPublicFields">
+                  <div class="field">
+                    <label>Product Code (e.g. AGILE-24-10-01)</label>
+                    <input type="text" id="octoProduct" class="touch-input" placeholder="AGILE-24-10-01" />
+                  </div>
+                  <div class="field">
+                    <label>Tariff Code (e.g. E-1R-AGILE-24-10-01-C)</label>
+                    <input type="text" id="octoTariff" class="touch-input" placeholder="E-1R-AGILE-24-10-01-C" />
+                  </div>
+                </div>
+                <div id="octoAccountFields" class="hidden">
+                  <div class="field">
+                    <label>Octopus Account Number (e.g. A-AAAA1111)</label>
+                    <input type="text" id="octoAccount" class="touch-input" placeholder="A-XXXXXXXX" />
+                  </div>
+                  <div class="field">
+                    <label>Octopus API Key</label>
+                    <input type="password" id="octoApiKey" class="touch-input" placeholder="sk_live_..." />
+                  </div>
+                </div>
+              </div>
+
+              <!-- Generic JSON Worldwide Fields -->
+              <div id="genericFields" class="sub-fields hidden">
+                <div class="field">
+                  <label>Quick Preset</label>
+                  <select id="genPreset" class="touch-input" onchange="applyGenericPreset()">
+                    <option value="custom">Custom REST JSON Endpoint</option>
+                    <option value="amber_au">Amber Electric (Australia)</option>
+                    <option value="octopus_public">Octopus Public REST</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label>Endpoint URL</label>
+                  <input type="text" id="genUrl" class="touch-input" placeholder="https://api.example.com/v1/prices" />
+                </div>
+                <div class="field-row">
+                  <div class="field">
+                    <label>Auth Type</label>
+                    <select id="genAuthType" class="touch-input">
+                      <option value="none">None</option>
+                      <option value="bearer">Bearer Token</option>
+                      <option value="header">Custom Header</option>
+                      <option value="basic">HTTP Basic</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label>Header Name (if Custom)</label>
+                    <input type="text" id="genHeaderName" class="touch-input" value="X-API-Key" />
+                  </div>
+                </div>
+                <div class="field">
+                  <label>API Key / Token</label>
+                  <input type="password" id="genApiKey" class="touch-input" />
+                </div>
+                <div class="field-row">
+                  <div class="field">
+                    <label>JSON Array Path (blank = root)</label>
+                    <input type="text" id="genItemsPath" class="touch-input" placeholder="results" />
+                  </div>
+                  <div class="field">
+                    <label>Price Multiplier</label>
+                    <input type="number" step="0.01" id="genMultiplier" class="touch-input" value="1" />
+                  </div>
+                </div>
+                <div class="field-row">
+                  <div class="field">
+                    <label>Start Field</label>
+                    <input type="text" id="genStartField" class="touch-input" value="valid_from" />
+                  </div>
+                  <div class="field">
+                    <label>End Field</label>
+                    <input type="text" id="genEndField" class="touch-input" value="valid_to" />
+                  </div>
+                  <div class="field">
+                    <label>Price Field</label>
+                    <input type="text" id="genPriceField" class="touch-input" value="value_inc_vat" />
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="btn-row mt">
+              <button class="btn btn-secondary" onclick="testTariffProvider()">🧪 Test &amp; Preview</button>
+              <button class="btn btn-primary" onclick="saveTariffSettings()">💾 Save &amp; Fetch</button>
+            </div>
+            <div id="tariffTestOutput" class="status-msg hidden"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: HISTORY -->
+      <section id="tab-history" class="tab-panel">
+        <div class="card">
+          <div class="card-header">
+            <div class="btn-row">
+              <button class="btn btn-sm btn-primary" id="histBtnDaily" onclick="loadHistory('daily', 30)">Daily (30d)</button>
+              <button class="btn btn-sm btn-secondary" id="histBtnDaily90" onclick="loadHistory('daily', 90)">Daily (90d)</button>
+              <button class="btn btn-sm btn-secondary" id="histBtnWeekly" onclick="loadHistory('weekly', 180)">Weekly</button>
+              <button class="btn btn-sm btn-secondary" id="histBtnMonthly" onclick="loadHistory('monthly', 730)">Monthly</button>
+              <button class="btn btn-sm btn-secondary" id="histBtnYearly" onclick="loadHistory('yearly', 3650)">Yearly</button>
+            </div>
+            <div class="btn-row">
+              <select id="historyChartType" class="touch-input" onchange="onHistoryChartTypeChange(this.value)" title="Chart Type">
+                <option value="bar">Grouped Bar</option>
+                <option value="stacked">Stacked Bar</option>
+                <option value="line">Line Graph</option>
+                <option value="area">Area (Filled Line)</option>
+              </select>
+              <input type="date" id="dayPicker" class="touch-input" onchange="onDayPickerChange(this.value)" />
+              <a class="btn btn-sm btn-secondary" href="/api/history/export.csv" target="_blank">⬇ CSV</a>
+            </div>
+          </div>
+
+          <div class="kpi-grid kpi-grid-5 mt">
+            <button type="button" class="kpi-mini kpi-mini-btn active" data-hmetric="energy" onclick="selectHistoryMetric('energy')"><span class="muted">Grid Import</span><strong id="histTotGrid">0 kWh</strong></button>
+            <button type="button" class="kpi-mini kpi-mini-btn" data-hmetric="peak_w" onclick="selectHistoryMetric('peak_w')"><span class="muted">Home Load</span><strong id="histTotLoad">0 kWh</strong></button>
+            <button type="button" class="kpi-mini kpi-mini-btn" data-hmetric="grid_v" onclick="selectHistoryMetric('grid_v')"><span class="muted">Solar PV</span><strong id="histTotPv">0 kWh</strong></button>
+            <button type="button" class="kpi-mini kpi-mini-btn" data-hmetric="batt_v" onclick="selectHistoryMetric('batt_v')"><span class="muted">Batt Charged</span><strong id="histTotChg">0 kWh</strong></button>
+            <button type="button" class="kpi-mini kpi-mini-btn" data-hmetric="batt_soc" onclick="selectHistoryMetric('batt_soc')"><span class="muted">Batt Discharged</span><strong id="histTotDis">0 kWh</strong></button>
+          </div>
+          <div class="btn-row mt-sm" id="histMetricBar">
+            <button type="button" class="btn btn-sm btn-primary" data-metric="energy" onclick="selectHistoryMetric('energy')">Energy (kWh)</button>
+            <button type="button" class="btn btn-sm btn-secondary" data-metric="batt_v" onclick="selectHistoryMetric('batt_v')">Battery Volts (Min/Avg/Max)</button>
+            <button type="button" class="btn btn-sm btn-secondary" data-metric="grid_v" onclick="selectHistoryMetric('grid_v')">Grid Volts (Min/Avg/Max)</button>
+            <button type="button" class="btn btn-sm btn-secondary" data-metric="batt_soc" onclick="selectHistoryMetric('batt_soc')">Battery SOC (Min/Avg/Max %)</button>
+            <button type="button" class="btn btn-sm btn-secondary" data-metric="peak_w" onclick="selectHistoryMetric('peak_w')">Peak Power (Load / PV W)</button>
+          </div>
+
+          <div class="muted mt-sm" id="histRangeNote">Tap any daily bar to drill down into its 24-hour breakdown.</div>
+          <div class="chart-wrap mt">
+            <canvas id="historyChart"></canvas>
+          </div>
+        </div>
+
+        <!-- Day Drill-Down -->
+        <div class="card" id="dayDetailCard">
+          <div class="card-header">
+            <div>
+              <h2 id="dayDetailTitle">Day Breakdown</h2>
+              <span class="muted" id="dayDetailStats">Select a date above</span>
+            </div>
+            <div class="btn-row" id="dayMetricBar">
+              <button type="button" class="btn btn-sm btn-primary" data-dmetric="power" onclick="selectDayMetric('power')">Energy / Power</button>
+              <button type="button" class="btn btn-sm btn-secondary" data-dmetric="batt_v" onclick="selectDayMetric('batt_v')">Battery Volts (V)</button>
+              <button type="button" class="btn btn-sm btn-secondary" data-dmetric="batt_a" onclick="selectDayMetric('batt_a')">Battery Amps (A)</button>
+              <button type="button" class="btn btn-sm btn-secondary" data-dmetric="batt_soc" onclick="selectDayMetric('batt_soc')">Battery SOC (%)</button>
+            </div>
+          </div>
+          <div class="chart-controls-bar mb">
+            <div class="trend-slider-wrap" id="dayPanWrap">
+              <span class="muted">Scan Window:</span>
+              <button type="button" class="btn btn-sm btn-secondary" id="dayPanPrevBtn" onclick="nudgeDayStart(-1)" title="Earlier hour">◀</button>
+              <input type="range" id="dayStartSlider" class="trend-slider" min="0" max="23" step="1" value="0" oninput="onDayStartSlide(this.value)" onchange="onDayStartSlide(this.value)" />
+              <button type="button" class="btn btn-sm btn-secondary" id="dayPanNextBtn" onclick="nudgeDayStart(1)" title="Later hour">▶</button>
+              <span class="pill" id="dayPanLabel">00:00 – 24:00</span>
+            </div>
+            <div class="trend-slider-wrap">
+              <span class="muted">1h</span>
+              <input type="range" id="dayWindowSlider" class="trend-slider" min="1" max="24" step="1" value="24" oninput="onDayWindowSlide(this.value)" onchange="onDayWindowSlide(this.value)" />
+              <span class="muted">24h</span>
+              <span class="pill" id="dayWindowLabel">24h</span>
+            </div>
+          </div>
+          <div class="kpi-grid kpi-grid-5 mb">
+            <div class="kpi-mini"><span class="muted">Grid Import</span><strong id="dayTotGrid">0 kWh</strong></div>
+            <div class="kpi-mini"><span class="muted">Home Load</span><strong id="dayTotLoad">0 kWh</strong></div>
+            <div class="kpi-mini"><span class="muted">Solar PV</span><strong id="dayTotPv">0 kWh</strong></div>
+            <div class="kpi-mini"><span class="muted">Batt Charged</span><strong id="dayTotChg">0 kWh</strong></div>
+            <div class="kpi-mini"><span class="muted">Batt Discharged</span><strong id="dayTotDis">0 kWh</strong></div>
+          </div>
+          <div class="chart-wrap chart-sm mt">
+            <canvas id="dayHourlyChart"></canvas>
+          </div>
+        </div>
+
+        <!-- 3rd History Chart: System Temperatures (Inverter, Raspberry Pi, Battery) -->
+        <div class="card" id="tempHistoryCard">
+          <div class="card-header">
+            <div>
+              <h2>System Temperatures (°C)</h2>
+              <div class="muted" id="tempHistorySub">Toggle Inverter, Raspberry Pi, and Battery temperatures independently</div>
+            </div>
+            <div class="btn-row">
+              <button type="button" class="btn btn-sm btn-primary" id="tempToggleInv" onclick="toggleTempSeries('inv')">Inverter Temp</button>
+              <button type="button" class="btn btn-sm btn-primary" id="tempTogglePi" onclick="toggleTempSeries('pi')">Raspberry Pi Temp</button>
+              <button type="button" class="btn btn-sm btn-primary" id="tempToggleBatt" onclick="toggleTempSeries('batt')">Battery Temp</button>
+              <select id="tempInvMode" class="touch-input" onchange="onTempInvModeChange(this.value)" title="Inverter Temperature Mode">
+                <option value="avg">All Inverters (Avg)</option>
+                <option value="separate">Each Inverter Separately</option>
+              </select>
+            </div>
+          </div>
+          <div class="chart-wrap chart-sm mt">
+            <canvas id="tempHistoryChart"></canvas>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: INVERTERS & ALARMS -->
+      <section id="tab-inverters" class="tab-panel">
+        <!-- Per-Inverter Selector & Deep-Dive Inspector (Scales 1 to 9+ Inverters) -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Per-Inverter Detailed Diagnostics</h2>
+              <div class="muted" id="invFleetSummary">Select an inverter below to inspect full electrical, MPPT, thermal, and parallel status</div>
+            </div>
+            <div class="btn-row">
+              <button class="btn btn-sm btn-secondary" onclick="triggerUsbReset(selectedInverterId)">↻ Reset Selected USB</button>
+              <button class="btn btn-sm btn-secondary" onclick="triggerUsbReset(null)">↻ Re-Scan &amp; Bind All USB</button>
+            </div>
+          </div>
+          <div id="invSelectorBar" class="inv-selector-bar"></div>
+          <div id="invDeepDive" class="detail-sections"></div>
+        </div>
+
+        <!-- Active Alarms -->
+        <div class="card">
+          <div class="card-header">
+            <h2>Active Voltronic Alarms &amp; Warnings (QPIWS)</h2>
+            <div class="btn-row">
+              <button class="btn btn-sm btn-secondary" onclick="recheckAlarmsNow()">↻ Re-Poll Inverter Faults</button>
+              <button class="btn btn-sm btn-secondary" onclick="acknowledgeAlarms()">✓ Acknowledge in App</button>
+            </div>
+          </div>
+          <div id="activeAlarmsList" class="alarm-list">
+            <div class="ok-box">✓ All inverters healthy — no active faults or warnings.</div>
+          </div>
+          <div class="info-note">
+            <strong>About Voltronic fault clearing:</strong> Transient <em>warnings</em> (QPIWS) automatically clear on the inverter once the condition resolves. Latched hardware <em>faults</em> cannot be force-cleared over serial for safety—however, enabling <strong>Overload Auto-Restart (PEu)</strong> and <strong>Over-Temp Auto-Restart (PEv)</strong> below allows the inverter to automatically recover from transient overload/temperature trips.
+          </div>
+        </div>
+
+        <!-- Live Inverter Parameter Editor (Strictly Sync-Gated — Never Guessed Defaults!) -->
+        <div class="card" id="invParamCard">
+          <div class="card-header">
+            <div>
+              <h2>Live Inverter Parameter Controls</h2>
+              <div class="muted" id="paramSyncStatus">Syncing live settings from inverter... controls locked until synced.</div>
+            </div>
+            <div class="btn-row">
+              <button class="btn btn-sm btn-secondary" onclick="resyncInverterParams()">↻ Resync Now</button>
+              <select id="ctrlTargetScope" class="touch-input">
+                <option value="all">Apply to All Inverters</option>
+                <option value="main">Apply to Main / Parallel Bank Only</option>
+                <option value="charger_only">Apply to Charger-Only Units Only</option>
+                <option value="selected">Apply to Selected Inverter Only</option>
+              </select>
+            </div>
+          </div>
+          <div class="form-grid three-col">
+            <div class="field">
+              <label>Max AC Charge Amps (Fixed Inverter Steps)</label>
+              <select id="ctrlAcAmps" class="touch-input" disabled><option value="">Syncing...</option></select>
+            </div>
+            <div class="field">
+              <label>Max Total Charge Amps (Fixed Inverter Steps)</label>
+              <select id="ctrlTotAmps" class="touch-input" disabled><option value="">Syncing...</option></select>
+            </div>
+            <div class="field">
+              <label>Bulk Charge Voltage (V)</label>
+              <div class="stepper-wrap">
+                <input type="number" step="0.1" id="ctrlBulkV" class="touch-input" placeholder="--" disabled />
+                <button type="button" class="step-btn" onclick="stepVoltage('ctrlBulkV', -0.1)" disabled>−</button>
+                <button type="button" class="step-btn" onclick="stepVoltage('ctrlBulkV', 0.1)" disabled>+</button>
+              </div>
+            </div>
+            <div class="field">
+              <label>Float Charge Voltage (V)</label>
+              <div class="stepper-wrap">
+                <input type="number" step="0.1" id="ctrlFloatV" class="touch-input" placeholder="--" disabled />
+                <button type="button" class="step-btn" onclick="stepVoltage('ctrlFloatV', -0.1)" disabled>−</button>
+                <button type="button" class="step-btn" onclick="stepVoltage('ctrlFloatV', 0.1)" disabled>+</button>
+              </div>
+            </div>
+            <div class="field">
+              <label>Back to Grid Voltage (V)</label>
+              <div class="stepper-wrap">
+                <input type="number" step="0.1" id="ctrlBtgV" class="touch-input" placeholder="--" disabled />
+                <button type="button" class="step-btn" onclick="stepVoltage('ctrlBtgV', -0.1)" disabled>−</button>
+                <button type="button" class="step-btn" onclick="stepVoltage('ctrlBtgV', 0.1)" disabled>+</button>
+              </div>
+            </div>
+            <div class="field">
+              <label>Back to Discharge Voltage (V)</label>
+              <div class="stepper-wrap">
+                <input type="number" step="0.1" id="ctrlBtdV" class="touch-input" placeholder="--" disabled />
+                <button type="button" class="step-btn" onclick="stepVoltage('ctrlBtdV', -0.1)" disabled>−</button>
+                <button type="button" class="step-btn" onclick="stepVoltage('ctrlBtdV', 0.1)" disabled>+</button>
+              </div>
+            </div>
+          </div>
+          <div class="field-row mt">
+            <label class="toggle-row"><input type="checkbox" id="ctrlOverloadRestart" disabled /><span>Auto-Restart on Transient Overload (PEu)</span></label>
+            <label class="toggle-row"><input type="checkbox" id="ctrlOvertempRestart" disabled /><span>Auto-Restart on Transient Over-Temp (PEv)</span></label>
+          </div>
+          <div class="btn-row mt">
+            <button id="applyParamsBtn" class="btn btn-primary" onclick="applyInverterParams()" disabled>Apply Parameters (2-Step Confirm)</button>
+          </div>
+          <div id="invCtrlStatus" class="status-msg hidden"></div>
+
+          <!-- Capability-Gated Model-Specific Features (only shows controls supported by your selected inverter!) -->
+          <div id="modelFeaturesSection" class="model-feat-section mt">
+            <div class="card-header" style="margin-bottom:8px;">
+              <div>
+                <h3 style="margin:0;">Model-Specific Hardware Features</h3>
+                <div class="muted" id="modelFeaturesSubtitle">Showing controls supported by your selected inverter model</div>
+              </div>
+              <span class="pill" id="modelFeaturesPill">PI30</span>
+            </div>
+
+            <div class="model-feat-grid">
+              <!-- Dual AC Output (Secondary Load L2 — MAX / MKS2 / VM IV Twin only) -->
+              <div class="model-feat-box hidden" id="featDualOutputPanel">
+                <h4>Dual AC Output (Secondary Load L2 — Prog. 60 / 61)</h4>
+                <div class="form-grid">
+                  <div class="field">
+                    <label>Secondary Output Cut-Off Voltage (V)</label>
+                    <div class="stepper-wrap">
+                      <input type="number" step="0.1" id="featDualOutV" class="touch-input" placeholder="e.g. 48.0" />
+                      <button type="button" class="step-btn" onclick="stepVoltage('featDualOutV', -0.1)">−</button>
+                      <button type="button" class="step-btn" onclick="stepVoltage('featDualOutV', 0.1)">+</button>
+                    </div>
+                  </div>
+                  <div class="field">
+                    <label>Secondary Output Cut-Off SOC (%) <span class="muted">(when BMS active)</span></label>
+                    <input type="number" min="0" max="100" step="1" id="featDualOutSoc" class="touch-input" placeholder="e.g. 20" />
+                  </div>
+                  <div class="field">
+                    <label>Secondary Output Discharge Timer (mins, 0 = Off)</label>
+                    <input type="number" min="0" max="999" step="5" id="featDualOutTimer" class="touch-input" placeholder="e.g. 120" />
+                  </div>
+                </div>
+              </div>
+
+              <!-- Dual AC Input (Grid + Generator — Axpert Ultra & MAX Duplex ONLY) -->
+              <div class="model-feat-box hidden" id="featDualInputPanel">
+                <h4>Dual AC Input — Grid + Generator (Ultra / Duplex)</h4>
+                <div class="form-grid">
+                  <div class="field">
+                    <label>Primary AC Input Source Priority</label>
+                    <select id="featDualInPriority" class="touch-input">
+                      <option value="">-- No Change --</option>
+                      <option value="grid_first">Grid First (Fallback to Generator)</option>
+                      <option value="gen_first">Generator First</option>
+                      <option value="auto">Auto Select Active AC Input</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Low DC Cut-Off & AC Input Range -->
+              <div class="model-feat-box hidden" id="featCutoffRangePanel">
+                <h4>Battery Cut-Off &amp; AC Input Range (Prog. 03 / 29)</h4>
+                <div class="form-grid">
+                  <div class="field">
+                    <label>Low DC Battery Cut-Off Voltage (V · PSDV)</label>
+                    <div class="stepper-wrap">
+                      <input type="number" step="0.1" id="featLowDcV" class="touch-input" placeholder="e.g. 44.0" />
+                      <button type="button" class="step-btn" onclick="stepVoltage('featLowDcV', -0.1)">−</button>
+                      <button type="button" class="step-btn" onclick="stepVoltage('featLowDcV', 0.1)">+</button>
+                    </div>
+                  </div>
+                  <div class="field">
+                    <label>AC Input Voltage Range (PGR)</label>
+                    <select id="featAcRange" class="touch-input">
+                      <option value="">-- No Change --</option>
+                      <option value="appliance">Appliance (Wide Range: 90–280V)</option>
+                      <option value="ups">UPS (Narrow Range: 170–280V)</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Battery Equalization (Lead-Acid / Flooded — Prog. 33-36) -->
+              <div class="model-feat-box hidden" id="featEqualizationPanel">
+                <h4>Battery Equalization (Lead-Acid / Flooded)</h4>
+                <div class="form-grid">
+                  <div class="field">
+                    <label>Equalization Mode (PBEQE)</label>
+                    <select id="featEqEnable" class="touch-input">
+                      <option value="">-- No Change --</option>
+                      <option value="1">Enable Equalization</option>
+                      <option value="0">Disable Equalization (Recommended for Lithium)</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label>Equalization Voltage (V · PBEQV)</label>
+                    <input type="number" step="0.1" id="featEqVolt" class="touch-input" placeholder="e.g. 58.4" />
+                  </div>
+                  <div class="field">
+                    <label>Equalization Time (mins · PBEQT)</label>
+                    <input type="number" min="5" max="900" step="5" id="featEqTime" class="touch-input" placeholder="e.g. 60" />
+                  </div>
+                </div>
+              </div>
+
+              <!-- QFLAG Hardware Toggles & RGB LED Ring -->
+              <div class="model-feat-box hidden" id="featDeviceTogglesPanel">
+                <h4>Device Flags &amp; Display Controls (QFLAG)</h4>
+                <div class="form-grid">
+                  <div class="field">
+                    <label>Alarm Buzzer (PEa / PDa)</label>
+                    <select id="featBuzzer" class="touch-input">
+                      <option value="">-- No Change --</option>
+                      <option value="1">Enable</option>
+                      <option value="0">Disable (Mute)</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label>Overload Bypass to Grid (PEb / PDb)</label>
+                    <select id="featBypass" class="touch-input">
+                      <option value="">-- No Change --</option>
+                      <option value="1">Enable</option>
+                      <option value="0">Disable</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label>LCD Backlight (PEx / PDx)</label>
+                    <select id="featBacklight" class="touch-input">
+                      <option value="">-- No Change --</option>
+                      <option value="1">Always On</option>
+                      <option value="0">Auto Off</option>
+                    </select>
+                  </div>
+                  <div class="field hidden" id="featRgbLedWrap">
+                    <label>RGB Status LED Ring (PLEDE)</label>
+                    <select id="featRgbLed" class="touch-input">
+                      <option value="">-- No Change --</option>
+                      <option value="1">Enable RGB Ring</option>
+                      <option value="0">Disable RGB Ring</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Hybrid Grid Feed-In / Export Control (PI18 / PI17 / PI16 Hybrid ONLY) -->
+              <div class="model-feat-box hidden" id="featGridFeedInPanel">
+                <h4>Hybrid Grid Feed-In / Export Control (PI18 / PI17 / PI16)</h4>
+                <div class="form-grid">
+                  <div class="field">
+                    <label>Feed Surplus Solar to Grid (EDG)</label>
+                    <select id="featFeedInEnable" class="touch-input">
+                      <option value="">-- No Change --</option>
+                      <option value="1">Enable Grid Feed-In (Export)</option>
+                      <option value="0">Disable Grid Feed-In (Zero Export)</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label>Max Grid Feed-In Power (W · GPMP)</label>
+                    <input type="number" min="0" max="50000" step="100" id="featFeedInMaxW" class="touch-input" placeholder="e.g. 5000" />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="btn-row mt">
+              <button type="button" class="btn btn-primary" onclick="applyModelFeatures()">Apply Selected Model Features (2-Step Confirm)</button>
+            </div>
+            <div id="modelFeatStatus" class="status-msg hidden"></div>
+          </div>
+        </div>
+
+        <!-- Raw Inverter Command Console (Protocol-Agnostic + Advanced Command Reference) -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Raw Inverter Command Console (Diagnostics &amp; Model Testing)</h2>
+              <div class="muted">Send a command directly to the selected inverter (checksum is calculated automatically) and inspect the raw response</div>
+            </div>
+            <button class="btn btn-sm btn-secondary" id="advCmdToggleBtn" onclick="toggleAdvancedCmdRef()">Advanced Command Reference ▾</button>
+          </div>
+          <div class="btn-row">
+            <button class="btn btn-sm btn-secondary" onclick="sendQuickRawCmd('QID')">QID</button>
+            <button class="btn btn-sm btn-secondary" onclick="sendQuickRawCmd('QVFW')">QVFW</button>
+            <button class="btn btn-sm btn-secondary" onclick="sendQuickRawCmd('QVFW3')">QVFW3</button>
+            <button class="btn btn-sm btn-secondary" onclick="sendQuickRawCmd('QMOD')">QMOD</button>
+            <button class="btn btn-sm btn-secondary" onclick="sendQuickRawCmd('QPIGS')">QPIGS</button>
+            <button class="btn btn-sm btn-secondary" onclick="sendQuickRawCmd('QPIGS2')">QPIGS2</button>
+            <button class="btn btn-sm btn-secondary" onclick="sendQuickRawCmd('QPIWS')">QPIWS</button>
+            <button class="btn btn-sm btn-secondary" onclick="sendQuickRawCmd('QPIRI')">QPIRI</button>
+            <button class="btn btn-sm btn-secondary" onclick="sendQuickRawCmd('QPGS0')">QPGS0</button>
+          </div>
+          <div class="field-row mt">
+            <input type="text" id="rawPi30Input" class="touch-input" oninput="onRawCmdInput()" placeholder="Select a quick command above, or type a raw inverter command here (e.g. QVFW3, QFLAG, QMN)..." />
+            <button id="sendRawCmdBtn" class="btn btn-primary" onclick="sendRawPi30()" disabled>Send to Selected Inv</button>
+          </div>
+          <pre id="rawPi30Output" class="status-msg hidden" style="white-space:pre-wrap;font-size:0.82rem;"></pre>
+
+          <!-- Expandable Advanced Command Reference -->
+          <div id="advCmdRefPanel" class="hidden mt">
+            <div class="cmd-risk-banner">
+              <strong>USE AT YOUR OWN RISK:</strong> Sending raw write or configuration commands directly to an inverter can alter critical safety voltages, charging limits, or parallel settings. Tapping any command below only pre-fills the box for your review—it is never sent until you click <em>Send to Selected Inv</em>.
+            </div>
+            <h3>Safe Read-Only Queries</h3>
+            <div class="cmd-ref-grid" id="advCmdReadGrid"></div>
+            <h3>Control &amp; Setting Commands (Modify Live Behavior)</h3>
+            <div class="cmd-ref-grid" id="advCmdWriteGrid"></div>
+            <h3>Caution / High-Impact Commands</h3>
+            <div class="cmd-ref-grid" id="advCmdCautionGrid"></div>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header">
+              <h2>Alarm History</h2>
+              <button class="btn btn-sm btn-secondary" onclick="clearAlarmHistory()">Clear History</button>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>Time</th><th>Inv</th><th>Code</th><th>Description</th><th>State</th></tr></thead>
+                <tbody id="alarmHistoryBody"></tbody>
+              </table>
+            </div>
+          </div>
+          <div class="card">
+            <h2>Command Audit Log</h2>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>Time</th><th>Source</th><th>Command</th><th>Detail</th></tr></thead>
+                <tbody id="cmdLogBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 5: SETTINGS & MIGRATION -->
+      <section id="tab-settings" class="tab-panel">
+        <div class="two-col">
+          <!-- ICM Importer -->
+          <div class="card">
+            <h2>Import Legacy ICM Data</h2>
+            <p class="muted">Migrate your existing <code>ICMSolar.db</code> history (daily totals, hourly totals, dashboard trends, logs) and <code>GridTimes.ini</code> / <code>ACChargeSettings.ini</code> schedules directly into OpenICM.</p>
+            <div class="form-grid mt">
+              <div class="field">
+                <label>ICMSolar.db File</label>
+                <input type="file" id="icmDbFile" accept=".db,.sqlite" class="touch-input" />
+              </div>
+              <label class="toggle-row">
+                <input type="checkbox" id="icmWipeFirst" checked />
+                <span>Replace existing history cleanly (removes any prior simulator/test data)</span>
+              </label>
+              <button class="btn btn-primary" onclick="uploadIcmDb()">⬆ Import ICMSolar.db History</button>
+              <div id="icmDbStatus" class="status-msg hidden"></div>
+
+              <hr class="sep" />
+              <div class="field">
+                <label>GridTimes.ini (Optional)</label>
+                <input type="file" id="gridIniFile" accept=".ini" class="touch-input" />
+              </div>
+              <div class="field">
+                <label>ACChargeSettings.ini (Optional)</label>
+                <input type="file" id="acIniFile" accept=".ini" class="touch-input" />
+              </div>
+              <button class="btn btn-primary" onclick="uploadIcmInis()">⬆ Import 24h .ini → 48 Half-Hour Slots</button>
+              <div id="icmIniStatus" class="status-msg hidden"></div>
+
+              <hr class="sep" />
+              <h3>Raspberry Pi One-Click Switchover &amp; Emergency Revert</h3>
+              <p class="muted" id="piMigStatus">On a Raspberry Pi, safely disable legacy ICM autostart, import its DB, and enable OpenICM on boot—or revert back to ICM at any time.</p>
+              <div class="field">
+                <label>Legacy ICM Folder on Raspberry Pi (leave blank to auto-detect)</label>
+                <input type="text" id="piIcmDir" class="touch-input" placeholder="/home/pi/ICM" />
+              </div>
+              <div class="btn-row">
+                <button class="btn btn-sbu" onclick="migrateFromIcmOnPi()">🔄 Migrate Pi Startup: ICM → OpenICM</button>
+                <button class="btn btn-danger" onclick="emergencyRevertToIcm()">🚨 Emergency Revert to Legacy ICM</button>
+              </div>
+              <pre id="piMigOutput" class="status-msg hidden" style="white-space:pre-wrap;font-size:0.8rem;"></pre>
+            </div>
+          </div>
+
+          <!-- Hardware & System Config -->
+          <div class="card">
+            <h2>System &amp; Hardware Driver (1 to 9+ Parallel Inverters)</h2>
+            <div class="form-grid">
+              <div class="field-row">
+                <div class="field">
+                  <label>Site Name</label>
+                  <input type="text" id="setSiteName" class="touch-input" />
+                </div>
+                <div class="field">
+                  <label>Timezone (DST / BST ↔ GMT Automatic)</label>
+                  <div class="btn-row" style="gap:6px">
+                    <select id="setTimezone" class="touch-input" style="flex:1">
+                      <option value="auto">Auto (Raspberry Pi System Timezone)</option>
+                      <option value="Europe/London">Europe/London (UK — GMT/BST)</option>
+                      <option value="Europe/Dublin">Europe/Dublin</option>
+                      <option value="Europe/Berlin">Europe/Berlin (CET/CEST)</option>
+                      <option value="Europe/Paris">Europe/Paris</option>
+                      <option value="Europe/Madrid">Europe/Madrid</option>
+                      <option value="Africa/Johannesburg">Africa/Johannesburg (SAST)</option>
+                      <option value="Australia/Sydney">Australia/Sydney</option>
+                      <option value="Australia/Brisbane">Australia/Brisbane</option>
+                      <option value="Australia/Perth">Australia/Perth</option>
+                      <option value="Pacific/Auckland">Pacific/Auckland</option>
+                      <option value="America/New_York">America/New_York</option>
+                      <option value="America/Chicago">America/Chicago</option>
+                      <option value="America/Los_Angeles">America/Los_Angeles</option>
+                      <option value="UTC">UTC</option>
+                    </select>
+                    <button type="button" class="btn btn-sm btn-secondary" onclick="matchBrowserTimezone()">Use Browser TZ</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="setLanguage">Language (30 Languages)</label>
+                  <select id="setLanguage" class="touch-input" onchange="onLanguageChange(this.value)"></select>
+                </div>
+                <div class="field">
+                  <label for="setTempUnit">Temperature Unit</label>
+                  <select id="setTempUnit" class="touch-input" onchange="onTempUnitChange(this.value)">
+                    <option value="C">Celsius (°C)</option>
+                    <option value="F">Fahrenheit (°F)</option>
+                  </select>
+                </div>
+              </div>
+              <div class="field-row">
+                <label class="toggle-row"><input type="checkbox" id="uiReducedMotion" onchange="toggleReducedMotion(this.checked)" /><span>Reduced Motion (Disable Chart Animations for Local Pi Display)</span></label>
+                <label class="toggle-row"><input type="checkbox" id="uiForceScrollDock" onchange="toggleForceScrollDock(this.checked)" /><span>Always Show Floating Scroll Buttons (for Mobile VNC)</span></label>
+              </div>
+              <div class="field">
+                <label>Inverter Protocol Family &amp; Model (Tap a family to browse all compatible models)</label>
+                <div class="family-btn-row" id="protocolFamilyBar">
+                  <button type="button" class="family-btn" data-family="voltronic_pi30max" onclick="openFamilyPicker('voltronic_pi30max')">PI30MAX Family</button>
+                  <button type="button" class="family-btn" data-family="voltronic_pi30" onclick="openFamilyPicker('voltronic_pi30')">PI30 Family</button>
+                  <button type="button" class="family-btn" data-family="voltronic_pi18" onclick="openFamilyPicker('voltronic_pi18')">PI18 Family</button>
+                  <button type="button" class="family-btn" data-family="voltronic_pi17" onclick="openFamilyPicker('voltronic_pi17')">PI17 Family</button>
+                  <button type="button" class="family-btn" data-family="voltronic_pi16" onclick="openFamilyPicker('voltronic_pi16')">PI16 Family</button>
+                </div>
+                <div class="selected-model-banner" id="selectedModelBanner">
+                  <div>
+                    <strong id="selectedModelLabel">Select your inverter model above</strong>
+                    <div class="muted" id="selectedModelMeta" style="font-size:0.82rem;">Click any protocol family button to pick your exact inverter and unlock its hardware features.</div>
+                  </div>
+                  <button type="button" class="btn btn-sm btn-secondary" onclick="openFamilyPicker(null)">Browse All</button>
+                </div>
+                <input type="hidden" id="setDriver" value="voltronic_pi30" />
+                <input type="hidden" id="setModelId" value="mks_5k" />
+              </div>
+              <div class="card-header" style="margin-bottom:6px">
+                <div>
+                  <div class="title-with-pill">
+                    <strong>Configured Inverters</strong>
+                    <span class="pill" id="fleetSummaryBadge">2 Inverters (Parallel)</span>
+                  </div>
+                  <div class="muted" style="font-size:0.82rem">Pin by Serial # so Raspberry Pi USB re-numbering never scrambles inverter order</div>
+                </div>
+                <div class="btn-row">
+                  <button class="btn btn-sm btn-grid" onclick="scanAndAutoPinInverters()">Scan &amp; Auto-Bind Serial #</button>
+                  <button class="btn btn-sm btn-primary" onclick="addInverterRow()">+ Add Inverter</button>
+                </div>
+              </div>
+              <div id="fleetRows" class="form-grid"></div>
+              <label class="toggle-row">
+                <input type="checkbox" id="setUsbWatchdog" checked />
+                <span>Enable Automatic USB Watchdog (Auto-reset hung USB device &amp; re-bind by Serial #)</span>
+              </label>
+              <button class="btn btn-primary" onclick="saveHardwareSettings()">💾 Save Hardware Settings</button>
+              <div id="hwStatus" class="status-msg hidden"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Battery BMS Bank Config (1 to 16+ Batteries) -->
+        <div class="card mt">
+          <div class="card-header">
+            <div>
+              <div class="title-with-pill">
+                <h2 style="margin:0">Battery Management System (BMS) Bank</h2>
+                <span class="pill" id="bmsConfigSummaryBadge">0 Packs</span>
+              </div>
+              <div class="muted">Configure individual Daly, JK, JBD/Overkill/LiTime, Pylontech, Victron, or Seplos/Pace battery packs (via RS485/USB or Raspberry Pi Bluetooth BLE)</div>
+            </div>
+            <div class="btn-row">
+              <button type="button" class="btn btn-sm btn-grid" id="btnScanBle" onclick="scanBleBmsDevices()">📡 Scan Bluetooth BMSs</button>
+              <button type="button" class="btn btn-sm btn-danger hidden" id="btnStopScanBle" onclick="stopBleBmsScan()">⏹ Stop Scan</button>
+              <button type="button" class="btn btn-sm btn-primary" onclick="addBmsPackRow()">+ Add Battery</button>
+            </div>
+          </div>
+          <div id="bleScanResults" class="ble-scan-results hidden"></div>
+          <div id="bmsPackRows" class="form-grid"></div>
+          <label class="toggle-row mt">
+            <input type="checkbox" id="bmsPrimarySoc" checked />
+            <span>Use BMS Bank as Primary Battery SOC / Voltage / Amps Source (Recommended for LiFePO4)</span>
+          </label>
+          <div class="btn-row mt">
+            <button class="btn btn-primary" onclick="saveBmsSettings()">💾 Save BMS Bank Settings</button>
+          </div>
+        </div>
+
+        <!-- In-App Software Update -->
+        <div class="card mt" id="softwareUpdateCard">
+          <div class="card-header">
+            <div>
+              <h2>Software Update (In-App Self-Updater)</h2>
+              <div class="muted">Safely updates OpenICM while preserving your database, settings, and schedules (with automatic rollback backup)</div>
+            </div>
+            <button class="btn btn-sm btn-secondary" onclick="loadUpdateStatus()">↻ Check Folder</button>
+          </div>
+          <div class="two-col update-grid">
+            <div class="detail-box">
+              <h3>Option 1: Update from Raspberry Pi Folder</h3>
+              <p class="muted" style="margin:6px 0">
+                1. Copy the new OpenICM files (<code>openicm/</code>, <code>scripts/</code>, <code>requirements.txt</code>) into:<br />
+                <code id="updateDirPath" style="font-weight:700">~/OpenICM/updates/</code><br />
+                2. Click <strong>Apply Update from Folder</strong> below. OpenICM will back up the current version, apply the update, and restart automatically.
+              </p>
+              <div id="updateReadyNote" class="status-msg">Checking staging folder...</div>
+              <div class="btn-row mt-sm update-btn-row">
+                <button class="btn btn-primary" onclick="applyStagedUpdate()">🔄 Apply Update from Folder</button>
+              </div>
+            </div>
+
+            <div class="detail-box">
+              <h3>Option 2: Direct .zip Upload (From Any PC Browser)</h3>
+              <p class="muted" style="margin:6px 0">
+                Zip your updated OpenICM folder on your PC and upload it directly here—no need to manually copy files to the Pi first! Your <code>data/</code> database is never overwritten.
+              </p>
+              <div class="field">
+                <input type="file" id="updateZipFile" accept=".zip" class="touch-input" />
+              </div>
+              <div class="btn-row mt-sm update-btn-row">
+                <button class="btn btn-grid" onclick="uploadUpdateZip()">📦 Upload &amp; Apply .zip Update</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Option 3: One-Click GitHub OTA Update -->
+          <div class="detail-box github-update-box mt">
+            <div class="card-header" style="margin-bottom:6px;">
+              <div>
+                <h3 style="margin:0;">Option 3: One-Click Update Directly from GitHub (Online)</h3>
+                <div class="muted" style="font-size:0.84rem;">Checks GitHub Releases for newer OpenICM versions and installs them automatically without touching your database or settings. Silent when offline.</div>
+              </div>
+              <span class="pill" id="githubVersionPill">Checking...</span>
+            </div>
+            <div class="field-row" style="align-items:flex-end;">
+              <div class="field" style="flex:1;">
+                <label for="setGithubRepo">GitHub Repository (owner/repo)</label>
+                <input type="text" id="setGithubRepo" class="touch-input" value="Icereturns/OpenICM" placeholder="Icereturns/OpenICM" />
+              </div>
+              <div class="btn-row">
+                <button type="button" class="btn btn-secondary" id="btnCheckGithub" onclick="checkGithubUpdate(true)">↻ Check GitHub Now</button>
+                <button type="button" class="btn btn-primary hidden" id="btnApplyGithubUpdate" onclick="applyGithubUpdate()">⬇ Download &amp; Install Latest</button>
+              </div>
+            </div>
+            <div id="githubUpdateInfo" class="status-msg mt-sm">Click "Check GitHub Now" to check for the latest release.</div>
+            <pre id="githubReleaseNotes" class="github-notes-preview hidden"></pre>
+          </div>
+          <div id="updateApplyOutput" class="status-msg hidden"></div>
+        </div>
+
+        <!-- User Accounts & Role-Based Access Control (Admin / Regular User / Viewer) -->
+        <div class="card mt" id="userMgmtCard">
+          <div class="card-header">
+            <div>
+              <h2>User Accounts &amp; Access Control</h2>
+              <div class="muted" id="userMgmtStatus">Open Access (no users created yet). Create your first Administrator account below to enable login &amp; role protection.</div>
+            </div>
+            <span class="pill" id="authModePill">Open Access</span>
+          </div>
+          <div class="info-note" style="margin-top:0;margin-bottom:12px;">
+            <strong>3 User Levels:</strong>
+            <strong>Administrator</strong> (full control over all tabs, inverter parameters, schedules &amp; users) ·
+            <strong>Regular User</strong> (can view all tabs &amp; history, read-only — cannot alter any settings) ·
+            <strong>Viewer</strong> (front Dashboard only with no controls — ideal for a wall-mounted house tablet).
+          </div>
+          <div class="form-grid">
+            <div class="field-row">
+              <div class="field">
+                <label for="newUsername">Username</label>
+                <input type="text" id="newUsername" class="touch-input" placeholder="e.g. admin, guest, tablet" />
+              </div>
+              <div class="field">
+                <label for="newUserPass">Password (min 4 chars)</label>
+                <input type="password" id="newUserPass" class="touch-input" placeholder="Enter password" />
+              </div>
+              <div class="field">
+                <label for="newUserRole">Access Level</label>
+                <select id="newUserRole" class="touch-input">
+                  <option value="admin">Administrator (Full Access)</option>
+                  <option value="user">Regular User (View All, Read-Only)</option>
+                  <option value="viewer">Viewer (Front Dashboard Only — Tablet)</option>
+                </select>
+              </div>
+            </div>
+            <div class="btn-row">
+              <button type="button" class="btn btn-primary" onclick="createUserAccount()">+ Create User</button>
+            </div>
+          </div>
+          <div class="table-wrap mt">
+            <table class="data-table">
+              <thead><tr><th>Username</th><th>Access Level</th><th>Created</th><th>Actions</th></tr></thead>
+              <tbody id="usersTableBody">
+                <tr><td colspan="4" class="muted">No user accounts configured (Open Access mode).</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Optional MQTT & EmonCMS -->
+        <div class="two-col mt integrations-grid">
+          <div class="card">
+            <h2>MQTT &amp; Home Assistant (Optional)</h2>
+            <div class="form-grid">
+              <label class="toggle-row"><input type="checkbox" id="mqttEnabled" /><span>Enable MQTT Publishing</span></label>
+              <div class="field-row">
+                <div class="field"><label>Broker Host</label><input type="text" id="mqttHost" class="touch-input" /></div>
+                <div class="field"><label>Port</label><input type="number" id="mqttPort" class="touch-input" /></div>
+              </div>
+              <div class="field-row">
+                <div class="field"><label>Username</label><input type="text" id="mqttUser" class="touch-input" /></div>
+                <div class="field"><label>Password</label><input type="password" id="mqttPass" class="touch-input" /></div>
+              </div>
+              <label class="toggle-row"><input type="checkbox" id="mqttHa" /><span>Home Assistant Auto-Discovery</span></label>
+              <label class="toggle-row"><input type="checkbox" id="mqttCompat" /><span>Publish Legacy ICM Topics (Inverter/*, Battery/*)</span></label>
+              <button class="btn btn-primary save-integ-btn" onclick="saveIntegrations()">💾 Save Integrations</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2>EmonCMS Bridge (Optional)</h2>
+            <div class="form-grid">
+              <label class="toggle-row"><input type="checkbox" id="emonEnabled" /><span>Enable EmonCMS Posting</span></label>
+              <div class="field"><label>EmonCMS URL</label><input type="text" id="emonUrl" class="touch-input" /></div>
+              <div class="field"><label>Write API Key</label><input type="password" id="emonKey" class="touch-input" /></div>
+              <div class="field"><label>Node Name</label><input type="text" id="emonNode" class="touch-input" /></div>
+              <button class="btn btn-primary save-integ-btn" onclick="saveIntegrations()">💾 Save Integrations</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Built-in Help Guide & About -->
+        <div class="card mt" id="helpAboutCard">
+          <h2>About OpenICM</h2>
+          <p class="muted">Clean-room, open-source inverter &amp; battery controller built for Raspberry Pi and the Voltronic/Axpert community — completely free with no license keys or expiration.</p>
+          <div class="about-box">
+            <div class="about-item"><span>Application</span><strong>OpenICM</strong></div>
+            <div class="about-item"><span>Version</span><strong id="aboutVersion">v1.6.6</strong></div>
+            <div class="about-item"><span>Authored By</span><strong>Gemini</strong></div>
+            <div class="about-item"><span>Directed By</span><strong>Russ Edusei</strong></div>
+            <div class="about-item"><span>License</span><strong>MIT (Open Source)</strong></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Built-in Help Guide</h2>
+          <p class="muted">Tap any topic below for a simple explanation of how OpenICM works.</p>
+          <div class="help-list">
+            <details class="help-item" open>
+              <summary>1. Dashboard, Shaded Utilization Bars &amp; Touch Navigation</summary>
+              <div class="help-body">
+                <ul>
+                  <li><strong>All 4 KPI Cards with Shaded Utilization Bars:</strong>
+                    <ul>
+                      <li><strong>Solar PV:</strong> Grows from 0% to 100% based on the combined PV rating of your connected inverters (e.g., 11 kW per Axpert MAX / MKS2-11000 = 2 × 5.5 kW MPPTs).</li>
+                      <li><strong>Battery:</strong> Grows by Battery SOC with an inverse warning scale (≤10% red, 10–25% orange, 25–50% amber, 50–100% pastel green). When using <em>Calculated / Learned Capacity</em> (Amber) or <em>RS485/BLE BMS</em> (Green), the status label gently breathes between <strong>Discharging ↔ XXX Ah remaining</strong> and <strong>Charging ↔ XXX Ah to go</strong> (plus a 3rd <strong>Learning</strong> state while Auto/Hybrid is still learning your real usable capacity).</li>
+                      <li><strong>Grid:</strong> Grows by Grid Watts against your connected inverters' combined AC capacity (sky-blue → amber → orange → red above 90%).</li>
+                      <li><strong>Home Load:</strong> Displays total AC output <strong>Volts</strong> and <strong>Amps</strong> on the right, with a green → amber → orange → red utilization bar behind the card (excluding <em>Charger Only</em> units so they never dilute Home Load %).</li>
+                    </ul>
+                  </li>
+                  <li><strong>Live Power Flow Chart:</strong> Positioned directly underneath the KPI bar with a symmetrical <strong>1h–24h Scale slider</strong> and <strong>◀ / ▶ Scan Window</strong> controls to inspect any slice of the last 24 hours. Tap any legend item (Solar, Battery, Grid, Load) to hide/show it persistently across refreshes.</li>
+                  <li><strong>Quick Manual Overrides:</strong> Force <em>Grid + Charge</em>, <em>Grid Only (No AC Charge)</em>, or <em>Battery (SBU)</em> for 30 mins to 4 hours, or tap <em>Return to Auto</em> at any time.</li>
+                  <li><strong>Touch Scroll Controls &amp; Multi-DPI Support:</strong> Responsive layout for phones, tablets, Pi touchscreens, and 1080p desktops, plus optional <em>Reduced Motion</em> and <em>Floating Scroll Buttons</em> toggles in Settings.</li>
+                </ul>
+              </div>
+            </details>
+
+            <details class="help-item">
+              <summary>2. Battery Bank &amp; BMS Monitoring (1–16+ Packs)</summary>
+              <div class="help-body">
+                <ul>
+                  <li><strong>Battery Percentage (SOC) Calculation Method:</strong> Choose between three color-coded modes directly on the Battery &amp; BMS tab:
+                    <ul>
+                      <li><strong>Red — Voltage Estimate:</strong> Rough voltage-based guess (wildly inaccurate under load/charge).</li>
+                      <li><strong>Amber — Capacity Used (Default):</strong> Coulomb counter tracking Amp-Hours in and out with selectable <strong>Battery Chemistry</strong> (<em>LiFePO4</em>, <em>NMC</em>, or <em>Lead-Acid / AGM</em>) and optional <strong>Auto / Hybrid</strong> learning from observed min/max voltages &amp; currents.</li>
+                      <li><strong>Green — RS485 BMS Communications (Best):</strong> Reads exact cell-level SOC directly from your connected BMS.</li>
+                    </ul>
+                  </li>
+                  <li><strong>Supported BMS Brands (Wired &amp; Bluetooth BLE):</strong> Daly BMS (UART/RS485 &amp; Bluetooth BLE), JK BMS (RS485/UART &amp; Bluetooth BLE), JBD / Overkill Solar / Xiaoxiang / LiTime / Redodo (Bluetooth BLE), Pylontech (RS232), Victron BMV-702/712/SmartShunt (VE.Direct), and Seplos / Pace / Narada / Shoto (RS485).</li>
+                  <li><strong>Built-in Raspberry Pi Bluetooth Scanner &amp; Phone-App Friendly Polling:</strong> Click <strong>Scan Bluetooth BMSs</strong> in <em>Settings &amp; Import → BMS Bank</em> to discover nearby BLE batteries automatically. OpenICM uses polite <em>Round-Robin Connect → Read → Disconnect</em> polling so your battery stays free between polls and supports 6+ packs on one Pi 4B. Need uninterrupted access on your phone BMS app? Tap <strong>Pause Bluetooth (5m)</strong> on the Battery &amp; BMS tab.</li>
+                  <li><strong>Multi-Pack Aggregation:</strong> Add as many battery packs as your bank has (e.g., 2 or 6 packs) in Settings. OpenICM calculates capacity-weighted Bank SOC, total bank current/watts, and worst cell spread (mV).</li>
+                  <li><strong>Cell Inspector:</strong> Tap any pack chip (<em>Bat 1</em>, <em>Bat 2</em>, …) to inspect individual cell voltages, min/max cell highlights, balancing state, MOSFETs, and temperatures.</li>
+                  <li><strong>Primary SOC Source:</strong> Enable <em>Use BMS Bank as Primary SOC</em> so your dashboard and automation rules use accurate coulomb-counted BMS SOC instead of inverter voltage estimates.</li>
+                </ul>
+              </div>
+            </details>
+
+            <details class="help-item">
+              <summary>3. 48 Half-Hour Schedule &amp; Dynamic Tariffs (Octopus &amp; Worldwide)</summary>
+              <div class="help-body">
+                <ul>
+                  <li><strong>48 Half-Hour Slots:</strong> Tap any 30-minute block (00:00–23:30) to cycle between <em>SBU (Solar Only)</em>, <em>Grid + Utility Charge</em>, and <em>Grid Only</em>, then tap <strong>Save 48 Slots</strong>.</li>
+                  <li><strong>Octopus Energy (UK):</strong> Use Public Mode (Product + Tariff code, no API key needed) or Account Mode (Account # + API Key to auto-discover your active tariff).</li>
+                  <li><strong>Open Generic JSON API (Worldwide):</strong> Connect any international tariff supplier (Amber Electric, Tibber, Nord Pool, Home Assistant, etc.) by entering its URL, Auth header/key, and JSON field names, then click <strong>Test &amp; Preview</strong>.</li>
+                  <li><strong>Smart 4-Way Automation Mode Selector:</strong> Pick exactly one active mode: <em>OFF (Monitor Only)</em>, <em>Scheduled (48 Half-Hour Slots)</em>, <em>Dynamic Tariff (API Driven)</em>, or <em>Dynamic Tariff (API Driven with 48-Slot Fallback)</em>. Unused sections are automatically greyed out for clarity.</li>
+                </ul>
+              </div>
+            </details>
+
+            <details class="help-item">
+              <summary>4. Built-in History Explorer &amp; Legacy ICM Import</summary>
+              <div class="help-body">
+                <ul>
+                  <li><strong>Browse Directly in App &amp; Switch Metrics:</strong> Switch between <em>Daily (30d/90d)</em>, <em>Weekly</em>, <em>Monthly</em>, and <em>Yearly</em> views, switch chart types (<em>Grouped Bar</em>, <em>Stacked Bar</em>, <em>Line Graph</em>, <em>Area</em>), and tap the metric buttons to graph <strong>Energy (kWh)</strong>, <strong>Battery Volts (Min/Avg/Max)</strong>, <strong>Grid Volts (Min/Avg/Max)</strong>, <strong>Battery SOC (%)</strong>, or <strong>Peak Power (W)</strong> over time.</li>
+                  <li><strong>24-Hour Drill-Down:</strong> Tap any bar on the Daily chart (or pick any date—automatically syncing the upper chart to that year) to inspect the 5-card KPI totals, switch between <em>Energy/Power</em>, <em>Battery Volts</em>, <em>Battery Amps</em>, and <em>Battery SOC</em>, and zoom/pan down to <strong>1 hour</strong>.</li>
+                  <li><strong>System Temperatures Chart (°C):</strong> Track historic and live <strong>Inverter</strong> (averaged or per-inverter), <strong>Raspberry Pi CPU</strong>, and <strong>Battery</strong> temperatures with independent ON/OFF toggles.</li>
+                  <li><strong>Legacy ICM Migration:</strong> Upload your old <code>ICMSolar.db</code> to bring across years of history, and upload <code>GridTimes.ini</code> / <code>ACChargeSettings.ini</code> to automatically expand 24 hourly slots into 48 half-hour slots.</li>
+                </ul>
+              </div>
+            </details>
+
+            <details class="help-item">
+              <summary>5. Parallel Inverters (1–9+ Units), Roles, Console &amp; Alarms</summary>
+              <div class="help-body">
+                <ul>
+                  <li><strong>Inverter Protocol Family &amp; Model Picker:</strong> In Settings, click any protocol family button (<strong>PI30MAX</strong>, <strong>PI30</strong>, <strong>PI18</strong>, <strong>PI17</strong>, or <strong>PI16</strong>) to open the searchable model catalog showing all known inverters and OEM rebrands (Voltronic Axpert, MPP Solar PIP/MPI, Kodak OG, Mecer, EASun, EG4, FSP, PowMr, Must, InfiniSolar). Selecting your exact inverter automatically sets the right protocol, AC/PV ratings, and hides unsupported features.</li>
+                  <li><strong>Model-Specific Hardware Features:</strong> Only features supported by your selected inverter appear under Live Inverter Parameter Controls — including <strong>Dual AC Output (Secondary Load L2 cut-off V / SOC / timer)</strong> on Twin/MAX models, <strong>Battery Equalization</strong>, <strong>Low DC Cut-Off &amp; AC Input Range</strong>, <strong>QFLAG &amp; RGB LED Ring</strong> toggles, and <strong>Hybrid Grid Feed-In / Export Control</strong> on PI18/PI17/PI16 models.</li>
+                  <li><strong>Parallel HS / SL &amp; Inverter Roles:</strong> Dynamically identifies <em>Parallel HS</em> (Master) vs. <em>Parallel SL</em> (Slave) via <code>QPGS1</code>. Assign each unit as <em>Main / Parallel</em>, <em>Charger Only</em>, or <em>Standalone</em>.</li>
+                  <li><strong>Sync-Gated Live Parameter Controls:</strong> Controls remain locked until live values sync from the inverter (with <em>Resync Now</em>), use fixed inverter Amp dropdowns, 0.1 V voltage steppers, and a 2-step confirmation gate before applying changes.</li>
+                  <li><strong>Raw Command Console &amp; Advanced Reference:</strong> Send quick read-only queries (including <code>QVFW3</code> for remote panel firmware) or expand the <em>Advanced Command Reference</em> (with safety warnings) to pre-fill commands for review.</li>
+                  <li><strong>Inverter Model Specs &amp; Duplicate Guards:</strong> Utilization bars automatically use each inverter model's real datasheet AC and PV ratings (e.g., 11 kW AC / 11 kW PV for MKS2-11000). Duplicate ports or duplicate serial numbers are automatically blocked from double-counting load.</li>
+                  <li><strong>Alarms &amp; Fault Clearing:</strong> OpenICM continuously decodes Voltronic <code>QPIWS</code> warnings &amp; faults. Transient warnings clear automatically on the inverter once resolved; latched hardware faults require the condition to clear plus a power cycle. Enable <strong>Auto-Restart on Overload (PEu)</strong> and <strong>Over-Temp (PEv)</strong> so transient trips recover automatically.</li>
+                </ul>
+              </div>
+            </details>
+
+            <details class="help-item">
+              <summary>6. USB Serial-Number Pinning &amp; Self-Healing Watchdog</summary>
+              <div class="help-body">
+                <ul>
+                  <li><strong>No More Scrambled USB Ports:</strong> Click <strong>Scan &amp; Auto-Bind Serial #</strong> in Settings to lock each inverter slot to its hardware <code>QID</code> serial number. Even if Linux re-numbers <code>/dev/ttyUSB*</code> after a reboot, Inverter 1 always stays Inverter 1.</li>
+                  <li><strong>Automatic USB Reset:</strong> If a USB converter locks up on Raspberry Pi, OpenICM's built-in Linux <code>USBDEVFS_RESET</code> watchdog automatically resets just that stuck USB device and re-binds it by serial number without disturbing working inverters.</li>
+                </ul>
+              </div>
+            </details>
+
+            <details class="help-item">
+              <summary>7. Raspberry Pi Switchover, Watchdogs &amp; Emergency Revert</summary>
+              <div class="help-body">
+                <ul>
+                  <li><strong>Built-in Auto-Restart Watchdogs:</strong> OpenICM runs with three layers of resilience on Raspberry Pi: <code>systemd</code> automatic crash restart (<code>Restart=always</code>), an HTTP Health-Check Watchdog (<code>openicm-watchdog.service</code>) that restarts the service if it ever freezes, and a Touchscreen Kiosk watchdog that reopens the display if Chromium closes.</li>
+                  <li><strong>Safe Switchover:</strong> Running <em>Migrate Pi Startup: ICM → OpenICM</em> stops both legacy ICM and its parent restart watchdog, backs up all legacy ICM startup files, imports your history read-only (never modifying your original ICM folder), and enables OpenICM on boot.</li>
+                  <li><strong>Emergency Revert:</strong> Clicking <em>Emergency Revert to Legacy ICM</em> (or using the Pi Desktop <em>OpenICM Migrate / Revert</em> icon) stops OpenICM and its watchdogs, removes them from startup, and restores all backed-up legacy ICM startup entries cleanly.</li>
+                  <li><strong>In-App Software Updates &amp; One-Click GitHub OTA:</strong> Update OpenICM directly from <em>Settings &amp; Import → Software Update</em> using three options: <strong>One-Click GitHub OTA</strong> (automatically checks <code>Icereturns/OpenICM</code> for new releases and shows an <em>Update</em> pill in the top bar when available, staying completely silent when offline), <strong>Direct .zip Upload</strong> from any browser, or <strong>Raspberry Pi Folder</strong> staging. Every update backs up the current version, preserves your database and settings, installs new dependencies, and restarts automatically.</li>
+                </ul>
+              </div>
+            </details>
+
+            <details class="help-item">
+              <summary>8. User Accounts &amp; Wall-Mounted Tablet Viewer Mode</summary>
+              <div class="help-body">
+                <ul>
+                  <li><strong>Zero-Friction Default:</strong> Until you create your first Administrator account in <em>Settings &amp; Import → User Accounts &amp; Access Control</em>, OpenICM runs in Open Access mode with no login wall.</li>
+                  <li><strong>Administrator:</strong> Full access to all tabs, inverter settings, overrides, schedules, updates, and user management.</li>
+                  <li><strong>Regular User (Read-Only):</strong> Can view all tabs, history, BMS cells, and inverter diagnostics, but cannot change any settings or send inverter commands.</li>
+                  <li><strong>Viewer (Front Dashboard Only):</strong> Sees only the live front Dashboard with no navigation tabs or override buttons—ideal for a wall-mounted tablet in your home where guests or family can check solar/battery status safely.</li>
+                </ul>
+              </div>
+            </details>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Touch-Friendly Floating Scroll Controls (Large 4x Buttons in 1080p Right Margin) -->
+  <div class="scroll-dock" aria-label="Page Scroll Controls">
+    <button class="scroll-btn scroll-btn-sm" onclick="scrollPageTop()" title="Scroll to Top">
+      <svg class="scroll-ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="5" x2="19" y2="5"/><polyline points="6 15 12 9 18 15"/></svg>
+      <span>TOP</span>
+    </button>
+    <button class="scroll-btn" onclick="scrollPageBy(-0.72)" onpointerdown="startHoldScroll(-1)" onpointerup="stopHoldScroll()" onpointerleave="stopHoldScroll()" onpointercancel="stopHoldScroll()" title="Scroll Up">
+      <svg class="scroll-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="5 15 12 8 19 15"/></svg>
+      <span>UP</span>
+    </button>
+    <button class="scroll-btn" onclick="scrollPageBy(0.72)" onpointerdown="startHoldScroll(1)" onpointerup="stopHoldScroll()" onpointerleave="stopHoldScroll()" onpointercancel="stopHoldScroll()" title="Scroll Down">
+      <svg class="scroll-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="5 9 12 16 19 9"/></svg>
+      <span>DOWN</span>
+    </button>
+  </div>
+
+  <!-- Login Modal (shown automatically when Access Control is enabled and user is not signed in) -->
+  <div id="loginModal" class="model-modal-backdrop hidden">
+    <div class="model-modal" style="width:min(420px,100%);" role="dialog" aria-modal="true" aria-labelledby="loginModalTitle">
+      <h2 id="loginModalTitle" style="margin:0 0 4px 0;">Sign in to OpenICM</h2>
+      <div class="muted mb" style="font-size:0.86rem;">Enter your username and password to continue.</div>
+      <form onsubmit="submitLoginForm(event)" class="form-grid">
+        <div class="field">
+          <label for="loginUsername">Username</label>
+          <input type="text" id="loginUsername" class="touch-input" autocomplete="username" required />
+        </div>
+        <div class="field">
+          <label for="loginPassword">Password</label>
+          <input type="password" id="loginPassword" class="touch-input" autocomplete="current-password" required />
+        </div>
+        <label class="toggle-row">
+          <input type="checkbox" id="loginRemember" checked />
+          <span>Keep me signed in on this device (ideal for wall-mounted tablets)</span>
+        </label>
+        <div id="loginError" class="status-msg hidden" style="color:#dc2626;border-color:#ef4444;"></div>
+        <button type="submit" class="btn btn-primary mt-sm">Sign In</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Dismissible Inverter Family & Model Picker Popup -->
+  <div id="modelPickerModal" class="model-modal-backdrop hidden" onclick="if(event.target===this) closeModelPicker()">
+    <div class="model-modal" role="dialog" aria-modal="true" aria-labelledby="modelModalTitle">
+      <div class="card-header" style="margin-bottom:8px;">
+        <div>
+          <h2 id="modelModalTitle" style="margin:0;">Select Your Inverter Model</h2>
+          <div class="muted" id="modelModalSubtitle">Tap your inverter below to configure its exact protocol, ratings, and supported features</div>
+        </div>
+        <button type="button" class="btn btn-sm btn-secondary" onclick="closeModelPicker()">✕ Close</button>
+      </div>
+      <div class="family-btn-row mb" id="modalFamilyTabs"></div>
+      <input type="text" id="modelSearchInput" class="touch-input mb" oninput="renderModelPickerList()" placeholder="Search by brand or model (e.g. MKS2-11000, Axpert MAX, Kodak, Mecer, EASun, PIP, InfiniSolar, EG4)..." />
+      <div id="modelPickerList" class="model-picker-list"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/static/js/i18n.js?v=1.6.6"></script>
+  <script src="/static/js/app.js?v=1.6.6"></script>
+</body>
+</html>

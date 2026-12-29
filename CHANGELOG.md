@@ -1,5 +1,27 @@
 # OpenICM Changelog
 
+## v1.6.6 (2026-12-29)
+### Improvements & Fixes
+- **Parallel-Bus Fallback (`QPGSn`) for Offline USB Inverters:** When a parallel inverter's USB/RS232 connection drops offline, OpenICM now queries `QPGS0`..`QPGSn` through an online parallel inverter, matches the offline unit by hardware serial number, and populates its live Load W, PV1/PV2 W, Battery V/A, Grid V, Work Mode, and Fault Code instead of dropping to `0`.
+- **Non-Disruptive USB Watchdog (`voltronic_pi30.py`):** Recovering a dropped inverter no longer closes or probes ports belonging to healthy inverters.
+- **Per-Inverter USB Status Dot on Dashboard Cards:** Added the colorblind-friendly status dot (solid green = direct USB online, hollow blue ring = USB offline / parallel-bus fallback) in the top-right corner of every Dashboard inverter card.
+- **Disabled Linux USB Autosuspend (`99-openicm-usb.rules`):** Added `ATTR{power/control}="on"` in `scripts/install_pi.sh` and `scripts/customize_pi_image.sh` so Linux does not suspend idle USB-to-RS232 / USB-HID inverter adapters.
+
+---
+
+## v1.6.5 (2026-12-29)
+### Fixes & Improvements
+- **Multi-Pack Bluetooth BLE Pacing & BlueZ Recovery:**
+  - Added a 1.5-second cooldown between consecutive BLE connections (and 3-second backoff after timeouts or `org.bluez.Error.InProgress`) inside the shared BLE loop.
+  - Auto-scales the BLE poll interval and staggers startup across packs when monitoring 3–6+ Bluetooth batteries so BlueZ is not polled continuously back-to-back.
+  - Added automatic best-effort `bluetooth.service` / `hci0` recovery if consecutive `InProgress` / timeout errors persist across rounds.
+- **Solar PV KPI Card Expanded Up to 9 Inverters:** Dynamically expands the per-inverter PV breakdown from 1 column (1–3 inverters) to 2 columns of 3 (4–6 inverters) and 3 columns of 3 (7–9 inverters).
+- **Fixed Legacy ICM Migration Stall at `[1/5]` (`scripts/stop_legacy_icm.sh`):** Excluded OpenICM's own migration scripts from `pkill` so stopping legacy ICM no longer terminates `migrate_from_icm.sh`.
+- **Cleaner Web-Triggered Emergency Revert (`scripts/revert_to_icm.sh`):** Detached the delayed `openicm.service` stop so the browser receives the revert confirmation before the service shuts down.
+- **No-`sudo` OTA Service Restart (`openicm/updater.py`):** Exits cleanly after 1.5s following an in-app update so `systemd` (`Restart=always`) restarts OpenICM automatically even when passwordless `sudo` is unavailable.
+
+---
+
 ## v1.6.4 (2026-12-29)
 ### Critical Stability Fixes
 - **Fixed BLE `TimeoutError` Poll-Loop Crash (`IndexError`):** Empty-message `TimeoutError` exceptions during BLE polling previously crashed the poll loop (`str(exc).splitlines()[0]`), preventing `latest_bms_bank` from populating on multi-pack JK BLE banks. Now handled safely with guaranteed `asyncio.wait_for` lock release inside the shared BLE loop.

@@ -1,0 +1,14 @@
+[Unit]
+Description=OpenICM Health-Check Watchdog
+After=openicm.service
+PartOf=openicm.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=__APP_DIR__/scripts/watchdog.sh
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
