@@ -157,7 +157,21 @@ def apply_update_from_dir(
             )
             pip_note = "pip requirements updated" if proc.returncode == 0 else f"pip warning: {proc.stderr[:200]}"
 
-    # 3. Clear staging folder after successful apply
+    # 3. On Linux/Raspberry Pi, ensure USB autosuspend is disabled for existing installations (best-effort)
+    if sys.platform.startswith("linux"):
+        try:
+            usb_cmd = (
+                "grep -q 'ATTR{power/control}' /etc/udev/rules.d/99-openicm-usb.rules 2>/dev/null "
+                "|| echo 'ACTION==\"add\", SUBSYSTEM==\"usb\", ATTR{power/control}=\"on\"' "
+                "| sudo -n tee -a /etc/udev/rules.d/99-openicm-usb.rules >/dev/null 2>&1; "
+                "sudo -n udevadm control --reload-rules >/dev/null 2>&1 || true; "
+                "for f in /sys/bus/usb/devices/*/power/control; do echo on | sudo -n tee \"$f\" >/dev/null 2>&1 || true; done"
+            )
+            subprocess.run(["bash", "-c", usb_cmd], timeout=10, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception:
+            pass
+
+    # 4. Clear staging folder after successful apply
     if clear_staging:
         for child in staging_dir.iterdir():
             try:
@@ -217,18 +231,30 @@ def extract_zip_to_staging(zip_bytes: bytes, staging_dir: Path = UPDATES_DIR) ->
 
 
 def schedule_service_restart() -> bool:
-    """Trigger a graceful restart of openicm.service on Linux/Raspberry Pi after response is sent."""
+    """
+    Trigger a graceful restart of OpenICM on Linux/Raspberry Pi after the HTTP response is sent.
+    Uses a delayed clean exit so systemd (Restart=always) restarts the service automatically
+    without requiring passwordless sudo, with a fallback systemctl restart.
+    """
     if not sys.platform.startswith("linux"):
         return False
-    try:
-        subprocess.Popen(
-            ["bash", "-c", "sleep 1.5 && sudo systemctl restart openicm.service"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        return True
-    except Exception:
-        return False
+    import threading
+
+    def _delayed_exit() -> None:
+        import time
+        time.sleep(1.5)
+        try:
+            subprocess.Popen(
+                ["bash", "-c", "sudo -n systemctl restart openicm.service 2>/dev/null || true"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except Exception:
+            pass
+        os._exit(0)
+
+    threading.Thread(target=_delayed_exit, name="openicm-ota-restart", daemon=True).start()
+    return True
 
 
 def parse_semver(version_str: str) -> Tuple[int, ...]:

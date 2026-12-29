@@ -208,8 +208,13 @@ def parse_qpgs(payload: str) -> Dict[str, Any]:
     parts = payload.strip().split()
     if len(parts) < 20:
         raise ValueError(f"QPGS expected >=20 fields, got {len(parts)}")
-    # Parallel output mode code in field 19 (0=Single, 1=Parallel, 2=Phase1, 3=Phase2, 4=Phase3)
+    # Parallel output mode code in field 20 (0=Single, 1=Parallel, 2=Phase1, 3=Phase2, 4=Phase3)
     out_mode_map = {"0": "Single", "1": "Parallel", "2": "3P-Phase 1", "3": "3P-Phase 2", "4": "3P-Phase 3"}
+    pv1_v = float(parts[14])
+    pv1_i = float(parts[25]) if len(parts) > 25 else 0.0
+    batt_dis_a = float(parts[26]) if len(parts) > 26 else 0.0
+    pv2_v = float(parts[27]) if len(parts) > 27 else 0.0
+    pv2_i = float(parts[28]) if len(parts) > 28 else 0.0
     return {
         "parallel_exists": parts[0] == "1",
         "serial_number": parts[1],
@@ -224,8 +229,14 @@ def parse_qpgs(payload: str) -> Dict[str, Any]:
         "load_percent": float(parts[10]),
         "battery_voltage": float(parts[11]),
         "battery_charge_amps": float(parts[12]),
+        "battery_discharge_amps": batt_dis_a,
         "battery_soc": float(parts[13]),
-        "pv1_voltage": float(parts[14]),
+        "pv1_voltage": pv1_v,
+        "pv1_current": pv1_i,
+        "pv1_watts": round(pv1_v * pv1_i, 1),
+        "pv2_voltage": pv2_v,
+        "pv2_current": pv2_i,
+        "pv2_watts": round(pv2_v * pv2_i, 1),
         "total_charge_amps": float(parts[15]),
         "total_apparent_va": float(parts[16]),
         "total_active_w": float(parts[17]),
@@ -449,6 +460,10 @@ class VoltronicPI30Driver(InverterDriver):
             probe.open()
             ok, payload = probe.query("QID", timeout=1.0)
             if not ok or not is_valid_voltronic_serial(payload):
+                # 1-retry wake-up for USB-to-RS232 adapters waking from sleep
+                time.sleep(0.25)
+                ok, payload = probe.query("QID", timeout=1.0)
+            if not ok or not is_valid_voltronic_serial(payload):
                 return None
             sn = payload.strip()
             ok_qpi, qpi = probe.query("QPI", timeout=0.8)
@@ -531,10 +546,20 @@ class VoltronicPI30Driver(InverterDriver):
         return assignments
 
     def recover_inverter(self, inverter_id: Optional[int] = None) -> Tuple[bool, str]:
-        """Reset stuck USB port(s) via Linux USBDEVFS_RESET and re-bind inverters by serial number."""
+        """
+        Reset stuck USB port(s) via Linux USBDEVFS_RESET and re-bind offline inverter(s) by serial number
+        WITHOUT closing or disturbing currently healthy inverters.
+        """
         targets = [c for c in self.conns if inverter_id is None or c.inv_id == inverter_id]
         if not targets:
             return False, f"Inverter {inverter_id} not found"
+
+        target_ids = {c.inv_id for c in targets}
+        healthy_ports = {
+            (c.port or "").strip()
+            for c in self.conns
+            if c.inv_id not in target_ids and c.consecutive_failures == 0 and c.initialized_info and c.port
+        }
 
         notes: List[str] = []
         for conn in targets:
@@ -543,16 +568,32 @@ class VoltronicPI30Driver(InverterDriver):
             notes.append(f"Inv{conn.inv_id}: {msg}")
             conn.last_recovery_ts = time.monotonic()
 
-        # Always re-scan and re-bind by serial number after a USB reset, because Linux often changes /dev/ttyUSB*!
-        assignments = self._rebind_by_serial()
-        for conn in self.conns:
+        # Probe only unclaimed OS ports so healthy inverters are never closed or interrupted
+        discovered_map: Dict[str, Tuple[str, str]] = {}
+        for port, transport in list_candidate_ports():
+            if port in healthy_ports:
+                continue
+            info = self._probe_port_info(port, transport)
+            if info and info["serial_number"] not in discovered_map:
+                discovered_map[info["serial_number"]] = (info["port"], info["transport"])
+
+        rebound = 0
+        for conn in targets:
+            sn = (conn.pinned_serial or conn.serial_number or "").strip()
+            if sn and sn in discovered_map:
+                new_port, new_transport = discovered_map[sn]
+                if new_port != conn.port or new_transport != conn.transport:
+                    logger.info("Serial-rebound %s (SN %s): %s -> %s", conn.name, sn, conn.port, new_port)
+                    conn.port = new_port
+                    conn.transport = new_transport
+                rebound += 1
             try:
                 conn.open()
                 conn.consecutive_failures = 0
             except Exception as exc:
                 notes.append(f"Inv{conn.inv_id} reopen: {exc}")
 
-        return True, f"Rebound {len(assignments)} inverter(s). " + "; ".join(notes)
+        return True, f"Rebound {rebound} inverter(s). " + "; ".join(notes)
 
     def disconnect(self) -> None:
         for conn in self.conns:
@@ -740,6 +781,74 @@ class VoltronicPI30Driver(InverterDriver):
 
         return tel
 
+    def _fill_offline_via_parallel_bus(self, inv_list: List[InverterTelemetry]) -> None:
+        """
+        If any parallel inverter's USB port is offline but another parallel inverter is online,
+        query QPGS0..QPGSn on the online unit to recover real live telemetry over the parallel comms bus,
+        matched strictly by hardware serial number.
+        """
+        offline_by_sn: Dict[str, InverterTelemetry] = {}
+        for tel in inv_list:
+            if not tel.connected and tel.role == "main":
+                sn = (tel.pinned_serial or tel.serial_number or "").strip()
+                if is_valid_voltronic_serial(sn):
+                    offline_by_sn[sn] = tel
+        if not offline_by_sn:
+            return
+
+        online_main_ids = {t.inverter_id for t in inv_list if t.connected and t.role == "main"}
+        donor = next((c for c in self.conns if c.inv_id in online_main_ids), None)
+        if donor is None:
+            return
+
+        max_slot = min(9, max(len(self.conns), 6))
+        for slot in range(max_slot):
+            if not offline_by_sn:
+                break
+            ok, payload = donor.query(f"QPGS{slot}", timeout=1.0)
+            if not ok or not payload or payload.strip() == "NAK":
+                continue
+            try:
+                pg = parse_qpgs(payload)
+            except Exception:
+                continue
+            if not pg.get("parallel_exists"):
+                continue
+            sn = str(pg.get("serial_number") or "").strip()
+            if sn not in offline_by_sn:
+                continue
+            tel = offline_by_sn.pop(sn)
+            tel.connected = True
+            tel.via_parallel_bus = True
+            tel.serial_number = sn
+            tel.work_mode_code = pg["work_mode_code"]
+            tel.work_mode = QMOD_MAP.get(pg["work_mode_code"], pg["work_mode_code"])
+            tel.fault_code = pg["fault_code"]
+            tel.grid_voltage = pg["grid_voltage"]
+            tel.grid_frequency = pg["grid_frequency"]
+            tel.ac_output_voltage = pg["ac_output_voltage"]
+            tel.ac_output_frequency = pg["ac_output_frequency"]
+            tel.ac_output_apparent_va = pg["ac_output_apparent_va"]
+            tel.ac_output_active_w = pg["ac_output_active_w"]
+            tel.load_percent = pg["load_percent"]
+            tel.battery_voltage = pg["battery_voltage"]
+            tel.battery_charge_amps = pg["battery_charge_amps"]
+            tel.battery_discharge_amps = pg["battery_discharge_amps"]
+            tel.battery_soc = pg["battery_soc"]
+            tel.pv1_voltage = pg["pv1_voltage"]
+            tel.pv1_current = pg["pv1_current"]
+            tel.pv1_watts = pg["pv1_watts"]
+            tel.pv2_voltage = pg["pv2_voltage"]
+            tel.pv2_current = pg["pv2_current"]
+            tel.pv2_watts = pg["pv2_watts"]
+            # Estimate grid watts in Line mode from load + battery charge - PV
+            if tel.work_mode == "Line":
+                batt_w = tel.battery_net_amps * tel.battery_voltage
+                tel.grid_watts = round(max(0.0, tel.ac_output_active_w + batt_w - tel.total_pv_watts), 1)
+            else:
+                tel.grid_watts = 0.0
+            tel.last_error = f"USB offline — live telemetry via parallel bus (Inverter {donor.inv_id})"
+
     def poll(self) -> SystemTelemetry:
         self._poll_counter += 1
         inv_list: List[InverterTelemetry] = []
@@ -781,6 +890,7 @@ class VoltronicPI30Driver(InverterDriver):
                     seen_serials[tel.serial_number] = c.inv_id
             inv_list.append(tel)
 
+        self._fill_offline_via_parallel_bus(inv_list)
         connected = [i for i in inv_list if i.connected]
 
         all_alarms: List[Dict[str, Any]] = []

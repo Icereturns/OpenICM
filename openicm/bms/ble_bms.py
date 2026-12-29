@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import struct
+import subprocess
+import sys
 import threading
 import time
 from typing import Any, Coroutine, Dict, List, Optional, Tuple, TypeVar
@@ -13,8 +15,9 @@ _T = TypeVar("_T")
 class _SharedBleLoop:
     """
     Single persistent asyncio event loop & serialization lock for all BLE BMS polls.
-    Prevents bleak/dbus-fast 'AccessDenied: Client tried to send a message other than Hello'
-    errors when polling multiple BLE battery packs back-to-back on Linux/BlueZ.
+    Enforces a short cooldown between BLE connections to avoid BlueZ InProgress
+    contention across multi-pack banks, and triggers a best-effort BlueZ reset if
+    the adapter becomes wedged.
     """
 
     def __init__(self) -> None:
@@ -22,6 +25,9 @@ class _SharedBleLoop:
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._thread: Optional[threading.Thread] = None
         self._ble_lock: Optional[asyncio.Lock] = None
+        self._next_allowed_mono: float = 0.0
+        self._in_progress_streak: int = 0
+        self._last_bt_reset_mono: float = 0.0
 
     def _ensure_started(self) -> asyncio.AbstractEventLoop:
         with self._init_lock:
@@ -42,6 +48,26 @@ class _SharedBleLoop:
                 self._thread = t
             return self._loop
 
+    def _maybe_recover_bluez(self) -> None:
+        if not sys.platform.startswith("linux"):
+            return
+        now = time.monotonic()
+        if now - self._last_bt_reset_mono < 120.0:
+            return
+        self._last_bt_reset_mono = now
+        self._in_progress_streak = 0
+        logger.warning("Multiple consecutive BlueZ InProgress/Timeout errors — attempting bluetooth service recovery")
+        try:
+            subprocess.run(
+                ["bash", "-c", "sudo systemctl restart bluetooth 2>/dev/null || sudo hciconfig hci0 reset 2>/dev/null || true"],
+                timeout=12.0,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            self._next_allowed_mono = time.monotonic() + 4.0
+        except Exception:
+            pass
+
     def run(self, coro: Coroutine[Any, Any, _T], timeout: float = 20.0) -> _T:
         loop = self._ensure_started()
         inner_timeout = max(3.0, timeout - 2.0)
@@ -49,13 +75,34 @@ class _SharedBleLoop:
         async def _serialized() -> _T:
             assert self._ble_lock is not None
             async with self._ble_lock:
-                return await asyncio.wait_for(coro, timeout=inner_timeout)
+                wait_s = self._next_allowed_mono - time.monotonic()
+                if wait_s > 0:
+                    await asyncio.sleep(min(wait_s, 5.0))
+                try:
+                    res = await asyncio.wait_for(coro, timeout=inner_timeout)
+                    self._in_progress_streak = 0
+                    self._next_allowed_mono = time.monotonic() + 1.5
+                    return res
+                except Exception as exc:
+                    msg = str(exc)
+                    if isinstance(exc, asyncio.TimeoutError) or "InProgress" in msg or "Timeout" in type(exc).__name__:
+                        self._in_progress_streak += 1
+                        self._next_allowed_mono = time.monotonic() + 3.0
+                    else:
+                        self._next_allowed_mono = time.monotonic() + 1.5
+                    raise
 
         fut = asyncio.run_coroutine_threadsafe(_serialized(), loop)
         try:
             return fut.result(timeout=timeout)
-        except Exception:
+        except Exception as exc:
             fut.cancel()
+            msg = str(exc)
+            if isinstance(exc, TimeoutError) or "InProgress" in msg:
+                self._in_progress_streak += 1
+                self._next_allowed_mono = time.monotonic() + 3.0
+            if self._in_progress_streak >= 6:
+                self._maybe_recover_bluez()
             raise
 
 
@@ -345,6 +392,15 @@ class BluetoothBMSDriver(BMSDriver):
         self._consecutive_failures: int = 0
         self._cached_tel: Optional[BMSTelemetry] = None
         self.paused_until_mono: float = 0.0
+
+    def configure_round_robin(self, total_ble_packs: int, slot_index: int) -> None:
+        """Auto-scale poll interval & stagger startup across multi-pack BLE banks to prevent BlueZ thrashing."""
+        n = max(1, int(total_ble_packs))
+        base = max(15.0, float(self.cfg.get("ble_poll_interval_sec", 15.0)))
+        self.poll_interval_sec = max(base, n * 7.0)
+        # Stagger initial polls by 5s per pack so all packs don't hit BlueZ at once
+        if slot_index > 0:
+            self._last_poll_mono = time.monotonic() - self.poll_interval_sec + (slot_index * 5.0)
 
     def connect(self) -> None:
         # Round-robin driver connects on-demand during poll() and immediately releases

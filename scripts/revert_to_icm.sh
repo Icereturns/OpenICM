@@ -69,9 +69,9 @@ if [ -f "$BACKUP_DIR/rc.local.orig" ]; then
   echo "  Restored /etc/rc.local"
 fi
 
-# 3. Stop OpenICM service (do this last so web-triggered revert can return a response first)
+# 3. Stop OpenICM service (detached with closed stdio so web-triggered revert returns a clean response first)
 echo "[3/4] Stopping OpenICM service..."
-(sleep 1 && sudo systemctl stop openicm.service 2>/dev/null || true) &
+nohup bash -c 'sleep 2 && sudo systemctl stop openicm.service 2>/dev/null || true' >/dev/null 2>&1 </dev/null &
 
 echo "[4/4] Revert complete! Legacy ICM has been restored to startup."
 echo "      Reboot your Raspberry Pi (or launch ICM manually) to resume running ICM."

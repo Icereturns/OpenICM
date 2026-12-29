@@ -120,6 +120,7 @@ cat > /etc/udev/rules.d/99-openicm-usb.rules <<'UDEV_EOF'
 SUBSYSTEM=="hidraw", MODE="0666"
 SUBSYSTEM=="tty", KERNEL=="ttyUSB*", MODE="0666"
 SUBSYSTEM=="tty", KERNEL=="ttyACM*", MODE="0666"
+ACTION=="add", SUBSYSTEM=="usb", ATTR{power/control}="on"
 UDEV_EOF
 
 # Systemd main service

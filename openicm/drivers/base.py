@@ -69,6 +69,7 @@ class InverterTelemetry:
     supported_ac_charge_amps: List[int] = field(default_factory=list)
     supported_total_charge_amps: List[int] = field(default_factory=list)
     consecutive_failures: int = 0
+    via_parallel_bus: bool = False
     alarms: List[AlarmItem] = field(default_factory=list)
     last_error: str = ""
 

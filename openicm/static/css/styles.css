@@ -345,6 +345,19 @@ body.theme-dark .kpi-pct-tag {
   border-left: 1px solid rgba(100, 116, 139, 0.25);
   flex-shrink: 0;
 }
+.kpi-side-col.kpi-side-multi {
+  display: grid;
+  grid-auto-flow: column;
+  grid-template-rows: repeat(3, auto);
+  column-gap: 10px;
+  row-gap: 3px;
+}
+.kpi-side-col.kpi-side-cols-3 .kpi-side-item strong {
+  font-size: 0.78rem;
+}
+.kpi-side-col.kpi-side-cols-3 .kpi-side-label {
+  font-size: 0.6rem;
+}
 .kpi-side-item {
   display: flex;
   flex-direction: column;
@@ -1302,3 +1315,18 @@ body.theme-dark .learned-cap-box span { color: #fcd34d; }
 
 /* Keep BMS header subtitle single-line so MOS/Balance pills never wrap */
 #bmsSubtitle { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Colorblind-friendly per-inverter USB status dot (solid green = USB online, hollow blue = offline/parallel fallback) */
+.inv-head-right { display: inline-flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.inv-status-dot {
+  width: 11px; height: 11px; border-radius: 50%;
+  background: transparent;
+  border: 2.2px solid #2563eb;
+  box-shadow: 0 0 6px rgba(37,99,235,0.3);
+  flex-shrink: 0;
+}
+.inv-status-dot.online {
+  background: var(--batt);
+  border-color: var(--batt);
+  box-shadow: 0 0 8px rgba(5,150,105,0.55);
+}

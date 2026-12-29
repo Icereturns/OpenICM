@@ -179,6 +179,9 @@ class OpenICMRuntime:
             drv = self._build_single_bms(p)
             if drv is not None:
                 drivers.append((pid, pname, drv))
+        ble_drivers = [d for _, _, d in drivers if isinstance(d, BluetoothBMSDriver)]
+        for ble_idx, bdrv in enumerate(ble_drivers):
+            bdrv.configure_round_robin(len(ble_drivers), ble_idx)
         return drivers
 
     def _handle_mqtt_mode(self, payload: str) -> None:

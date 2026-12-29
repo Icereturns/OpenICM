@@ -5,9 +5,18 @@ set -u
 
 echo "Stopping legacy ICM watchdog & processes..."
 
-# 1. Kill /usr/local/ICC-Run/RunICM and any other shell wrapper / watchdog scripts FIRST
-for pat in "RunICM" "ICC-Run" "ICM.*\\.sh" "icm.*\\.sh" "restart.*ICM" "start.*icm" "watchdog.*icm" "ICC.*\\.sh"; do
-  pkill -f -i "$pat" 2>/dev/null || true
+# 1. Kill /usr/local/ICC-Run/RunICM and legacy wrapper scripts (explicitly excluding OpenICM scripts!)
+for pat in "RunICM" "ICC-Run" "restart.*ICM" "start.*icm" "watchdog.*icm" "ICC.*\\.sh"; do
+  for pid in $(pgrep -f -i "$pat" 2>/dev/null || true); do
+    [ "$pid" -eq "$$" ] && continue
+    [ "$pid" -eq "$PPID" ] && continue
+    cmd="$(ps -o args= -p "$pid" 2>/dev/null || true)"
+    if echo "$cmd" | grep -qiE "openicm|migrate_from_icm|stop_legacy_icm|revert_to_icm"; then
+      continue
+    fi
+    echo "  Stopping legacy ICM wrapper (PID $pid)"
+    kill "$pid" 2>/dev/null || true
+  done
 done
 
 # Also kill the parent PID of any running ICM binary if it's a shell (sh/bash)

@@ -74,6 +74,7 @@ cat <<'UDEV_EOF' | sudo tee /etc/udev/rules.d/99-openicm-usb.rules >/dev/null
 SUBSYSTEM=="hidraw", MODE="0666"
 SUBSYSTEM=="tty", KERNEL=="ttyUSB*", MODE="0666"
 SUBSYSTEM=="tty", KERNEL=="ttyACM*", MODE="0666"
+ACTION=="add", SUBSYSTEM=="usb", ATTR{power/control}="on"
 UDEV_EOF
 sudo udevadm control --reload-rules 2>/dev/null || true
 sudo udevadm trigger 2>/dev/null || true

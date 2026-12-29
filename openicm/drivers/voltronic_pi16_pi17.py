@@ -212,28 +212,55 @@ class VoltronicPI16PI17Driver(InverterDriver):
         for conn in self.conns:
             conn.close()
 
+    def _probe_port_info(self, port: str, transport: str) -> Optional[Dict[str, Any]]:
+        probe = _PI1617PortConnection(
+            {"id": 0, "name": "probe", "port": port, "baudrate": 2400, "transport": transport},
+            use_crc=self.use_crc,
+        )
+        try:
+            probe.open()
+            ok, payload = probe.query_proto("ID", timeout=1.0)
+            if not ok or not is_valid_voltronic_serial(payload):
+                time.sleep(0.25)
+                ok, payload = probe.query_proto("ID", timeout=1.0)
+            if ok and is_valid_voltronic_serial(payload):
+                sn = payload.strip()
+                rated_ac_w = 0.0
+                ok_r, p_r = probe.query_proto("PIRI", timeout=0.8)
+                if ok_r and p_r:
+                    parts = [x.strip() for x in p_r.split(",")]
+                    try:
+                        if len(parts) > 5:
+                            rated_ac_w = float(parts[5])
+                    except ValueError:
+                        pass
+                if self.protocol == "pi16":
+                    guessed = "infini_plus_10k" if rated_ac_w >= 8000 else "infini_plus_3k"
+                else:
+                    guessed = "infini_15k_3p" if rated_ac_w >= 12000 else ("infini_10k_3p" if rated_ac_w >= 8000 else "infini_e_5k")
+                return {
+                    "serial_number": sn,
+                    "port": port,
+                    "transport": transport,
+                    "rated_ac_w": rated_ac_w,
+                    "guessed_model": guessed,
+                }
+        except Exception:
+            pass
+        finally:
+            probe.close()
+        return None
+
     def discover_inverters(self) -> List[Dict[str, Any]]:
         for c in self.conns:
             c.close()
         found: List[Dict[str, Any]] = []
         seen = set()
         for port, transport in list_candidate_ports():
-            probe = _PI1617PortConnection(
-                {"id": 0, "name": "probe", "port": port, "baudrate": 2400, "transport": transport},
-                use_crc=self.use_crc,
-            )
-            try:
-                probe.open()
-                ok, payload = probe.query_proto("ID", timeout=1.0)
-                if ok and is_valid_voltronic_serial(payload):
-                    sn = payload.strip()
-                    if sn not in seen:
-                        seen.add(sn)
-                        found.append({"serial_number": sn, "port": port, "transport": transport})
-            except Exception:
-                pass
-            finally:
-                probe.close()
+            info = self._probe_port_info(port, transport)
+            if info and info["serial_number"] not in seen:
+                seen.add(info["serial_number"])
+                found.append(info)
         return found
 
     def _rebind_by_serial(self) -> Dict[int, Tuple[str, str]]:
@@ -250,23 +277,43 @@ class VoltronicPI16PI17Driver(InverterDriver):
         return assignments
 
     def recover_inverter(self, inverter_id: Optional[int] = None) -> Tuple[bool, str]:
+        """Reset stuck USB port(s) and re-bind offline PI16/PI17 inverter(s) without disturbing healthy units."""
         targets = [c for c in self.conns if inverter_id is None or c.inv_id == inverter_id]
         if not targets:
             return False, f"Inverter {inverter_id} not found"
+        target_ids = {c.inv_id for c in targets}
+        healthy_ports = {
+            (c.port or "").strip()
+            for c in self.conns
+            if c.inv_id not in target_ids and c.consecutive_failures == 0 and c.initialized_info and c.port
+        }
         notes: List[str] = []
         for conn in targets:
             conn.close()
             _, msg = reset_usb_device_by_port(conn.port)
             notes.append(f"Inv{conn.inv_id}: {msg}")
             conn.last_recovery_ts = time.monotonic()
-        assignments = self._rebind_by_serial()
-        for conn in self.conns:
+        discovered_map: Dict[str, Tuple[str, str]] = {}
+        for port, transport in list_candidate_ports():
+            if port in healthy_ports:
+                continue
+            info = self._probe_port_info(port, transport)
+            if info and info["serial_number"] not in discovered_map:
+                discovered_map[info["serial_number"]] = (info["port"], info["transport"])
+        rebound = 0
+        for conn in targets:
+            sn = (conn.pinned_serial or conn.serial_number or "").strip()
+            if sn and sn in discovered_map:
+                new_port, new_transport = discovered_map[sn]
+                conn.port = new_port
+                conn.transport = new_transport
+                rebound += 1
             try:
                 conn.open()
                 conn.consecutive_failures = 0
             except Exception as exc:
                 notes.append(f"Inv{conn.inv_id} reopen: {exc}")
-        return True, f"Rebound {len(assignments)} {self.protocol.upper()} inverter(s). " + "; ".join(notes)
+        return True, f"Rebound {rebound} {self.protocol.upper()} inverter(s). " + "; ".join(notes)
 
     def _poll_one(self, conn: _PI1617PortConnection) -> InverterTelemetry:
         tel = InverterTelemetry(
@@ -355,8 +402,102 @@ class VoltronicPI16PI17Driver(InverterDriver):
         tel.parallel_role = "Single" if (conn.role != "main" or main_count <= 1) else "Parallel"
         return tel
 
+    def _fill_offline_via_parallel_bus(self, inv_list: List[InverterTelemetry]) -> None:
+        """Best-effort PGS0..PGSn parallel-bus fallback for PI17 parallel-card setups."""
+        if self.protocol == "pi16":
+            return
+        offline_by_sn: Dict[str, InverterTelemetry] = {}
+        for tel in inv_list:
+            if not tel.connected and tel.role == "main":
+                sn = (tel.pinned_serial or tel.serial_number or "").strip()
+                if is_valid_voltronic_serial(sn):
+                    offline_by_sn[sn] = tel
+        if not offline_by_sn:
+            return
+        online_ids = {t.inverter_id for t in inv_list if t.connected and t.role == "main"}
+        donor = next((c for c in self.conns if c.inv_id in online_ids), None)
+        if donor is None:
+            return
+        for slot in range(min(9, max(len(self.conns), 6))):
+            if not offline_by_sn:
+                break
+            ok, payload = donor.query_proto(f"PGS{slot}", timeout=1.0)
+            if not ok or not payload:
+                continue
+            parts = [x.strip() for x in payload.split(",")]
+            if len(parts) < 18 or parts[0] != "1":
+                continue
+            sn = parts[1]
+            if sn not in offline_by_sn:
+                continue
+            try:
+                tel = offline_by_sn.pop(sn)
+                tel.connected = True
+                tel.via_parallel_bus = True
+                tel.serial_number = sn
+                code, label = PI16_17_MOD_MAP.get(parts[2][:2], ("L", f"{self.protocol.upper()} Mode {parts[2]}"))
+                tel.work_mode_code = code
+                tel.work_mode = label
+                tel.fault_code = parts[3]
+                tel.grid_voltage = round(float(parts[4]) / 10.0, 1)
+                tel.grid_frequency = round(float(parts[5]) / 10.0, 2)
+                tel.ac_output_voltage = round(float(parts[6]) / 10.0, 1)
+                tel.ac_output_frequency = round(float(parts[7]) / 10.0, 2)
+                tel.ac_output_apparent_va = float(parts[8])
+                tel.ac_output_active_w = float(parts[9])
+                tel.load_percent = float(parts[10])
+                tel.battery_voltage = round(float(parts[11]) / 10.0, 2)
+                tel.battery_charge_amps = float(parts[12])
+                tel.battery_soc = float(parts[13])
+                tel.pv1_voltage = round(float(parts[14]) / 10.0, 1)
+                if len(parts) > 25:
+                    tel.pv1_current = float(parts[25])
+                    tel.pv1_watts = round(tel.pv1_voltage * tel.pv1_current, 1)
+                if len(parts) > 26:
+                    tel.battery_discharge_amps = float(parts[26])
+                tel.last_error = f"USB offline — live telemetry via parallel bus (Inverter {donor.inv_id})"
+            except Exception:
+                continue
+
     def poll(self) -> SystemTelemetry:
-        inv_list = [self._poll_one(c) for c in self.conns]
+        inv_list: List[InverterTelemetry] = []
+        seen_ports: Dict[str, int] = {}
+        seen_serials: Dict[str, int] = {}
+        for c in self.conns:
+            port_key = (c.port or "").strip()
+            if port_key and port_key in seen_ports:
+                inv_list.append(
+                    InverterTelemetry(
+                        inverter_id=c.inv_id,
+                        name=c.name,
+                        model=f"Voltronic {self.protocol.upper()} Hybrid",
+                        connected=False,
+                        active_port=c.port,
+                        pinned_serial=c.pinned_serial,
+                        role=c.role,
+                        group_name=c.group_name,
+                        work_mode="Offline",
+                        last_error=f"Duplicate port {c.port} (already assigned to Inverter {seen_ports[port_key]})",
+                    )
+                )
+                continue
+            if port_key:
+                seen_ports[port_key] = c.inv_id
+            tel = self._poll_one(c)
+            if tel.connected and tel.serial_number:
+                if tel.serial_number in seen_serials:
+                    tel.connected = False
+                    tel.ac_output_active_w = 0.0
+                    tel.grid_watts = 0.0
+                    tel.pv1_watts = 0.0
+                    tel.pv2_watts = 0.0
+                    tel.load_percent = 0.0
+                    tel.work_mode = "Offline"
+                    tel.last_error = f"Duplicate serial {tel.serial_number} (already read on Inverter {seen_serials[tel.serial_number]})"
+                else:
+                    seen_serials[tel.serial_number] = c.inv_id
+            inv_list.append(tel)
+        self._fill_offline_via_parallel_bus(inv_list)
         connected = [i for i in inv_list if i.connected]
         active_alarms: List[Dict[str, Any]] = []
         for inv in inv_list:

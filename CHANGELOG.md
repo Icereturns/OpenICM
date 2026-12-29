@@ -1,5 +1,17 @@
 # OpenICM Changelog
 
+## v1.6.7 (2026-12-29)
+### Cross-Family Resilience & Update Improvements
+- **PI18, PI17 & PI16 Driver Parity (`voltronic_pi18.py`, `voltronic_pi16_pi17.py`):**
+  - Added non-disruptive USB watchdog recovery (recovers dropped ports without closing healthy inverters).
+  - Added duplicate port and duplicate serial number guards to prevent double-counting Load/PV.
+  - Added `PGS0`..`PGSn` parallel-bus fallback for PI18 and PI17 parallel setups when a unit's USB drops offline.
+  - Added `PIRI`-based auto-model detection during `Scan & Auto-Bind`.
+- **1-Retry USB Wake-Up During Discovery (All Families):** Added a 0.25s wake-up retry on `QID` / `ID` so groggy USB-to-RS232 adapters are found on the first scan.
+- **Automatic USB Autosuspend Rule on In-App Updates (`openicm/updater.py`):** Existing Linux/Raspberry Pi installations automatically receive the `ATTR{power/control}="on"` udev rule and live USB wake-up when updating via GitHub OTA or `.zip` upload.
+
+---
+
 ## v1.6.6 (2026-12-29)
 ### Improvements & Fixes
 - **Parallel-Bus Fallback (`QPGSn`) for Offline USB Inverters:** When a parallel inverter's USB/RS232 connection drops offline, OpenICM now queries `QPGS0`..`QPGSn` through an online parallel inverter, matches the offline unit by hardware serial number, and populates its live Load W, PV1/PV2 W, Battery V/A, Grid V, Work Mode, and Fault Code instead of dropping to `0`.

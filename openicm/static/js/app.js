@@ -313,7 +313,10 @@ function renderStatus(data) {
   $('kpiPvMeta').textContent = `Max ${(pvMaxW / 1000).toFixed(1)} kW`;
   const pvSide = $('kpiPvSideCol');
   if (pvSide) {
-    const pvUnits = (tel.inverters || []).slice(0, 3);
+    const pvUnits = (tel.inverters || []).slice(0, 9);
+    pvSide.classList.toggle('kpi-side-multi', pvUnits.length > 3);
+    pvSide.classList.toggle('kpi-side-cols-2', pvUnits.length > 3 && pvUnits.length <= 6);
+    pvSide.classList.toggle('kpi-side-cols-3', pvUnits.length > 6);
     pvSide.innerHTML = pvUnits.map(i =>
       `<div class="kpi-side-item"><span class="kpi-side-label">Inv ${i.inverter_id}</span><strong>${Math.round(i.total_pv_watts || 0)} W</strong></div>`
     ).join('') || '<div class="kpi-side-item"><span class="kpi-side-label">Inv 1</span><strong>0 W</strong></div>';
@@ -509,6 +512,13 @@ function renderDashboardInverterCards(tel) {
       : inv.role === 'standalone'
         ? '<span class="tag tag-grid">STANDALONE</span>'
         : '<span class="tag tag-sbu">MAIN</span>';
+    const usbOnline = inv.connected && !inv.via_parallel_bus;
+    const statusDotTitle = usbOnline
+      ? 'Direct USB connected'
+      : (inv.via_parallel_bus ? (inv.last_error || 'USB offline — reading live via parallel bus') : 'Inverter offline');
+    const modeLabel = inv.via_parallel_bus
+      ? `${inv.work_mode} · PARALLEL`
+      : (inv.connected ? inv.work_mode : 'OFFLINE');
     return `
     <div class="inv-card" onclick="inspectInverter(${inv.inverter_id})">
       <div class="inv-card-head">
@@ -516,7 +526,10 @@ function renderDashboardInverterCards(tel) {
           <strong>${inv.name}</strong> ${roleTag}
           <div class="muted">${inv.parallel_role || 'Parallel'} · ${inv.firmware_main || 'N/A'}</div>
         </div>
-        <span class="pill">${inv.connected ? inv.work_mode : 'OFFLINE'}</span>
+        <div class="inv-head-right">
+          <span class="pill">${modeLabel}</span>
+          <span class="inv-status-dot ${usbOnline ? 'online' : ''}" title="${statusDotTitle}"></span>
+        </div>
       </div>
       <div class="inv-stats">
         <div class="inv-stat"><span>Load</span><strong>${Math.round(inv.ac_output_active_w)} W (${inv.load_percent}%)</strong></div>
