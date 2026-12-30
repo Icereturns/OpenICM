@@ -287,9 +287,13 @@ class BatterySocTracker:
         rem_ah = round(self._remaining_ah, 1) if self._remaining_ah is not None else 0.0
         waiting_for_cycle = mode == "coulomb" and user_ah <= 0 and self._learned_capacity_ah < 20.0
         is_learning = mode == "coulomb" and auto_hybrid and self._learned_capacity_ah < 20.0
+        bms_online_cnt = int(bms_bank.get("connected_count", 0)) if bms_bank else 0
+        bms_total_cnt = int(bms_bank.get("total_packs", 0)) if bms_bank else 0
+        waiting_for_bms = (mode == "rs485") and (bms_total_cnt > 0) and (bms_online_cnt == 0)
         return {
             "mode": mode,
             "waiting_for_cycle": waiting_for_cycle,
+            "waiting_for_bms": waiting_for_bms,
             "is_learning": is_learning,
             "source_label": self._last_source_label,
             "coulomb_chemistry": str(bms_cfg.get("coulomb_chemistry") or "lifepo4").lower(),

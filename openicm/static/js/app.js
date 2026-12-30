@@ -15,11 +15,23 @@ let currentHistoryPeriod = 'daily';
 let currentHistoryDays = 30;
 let currentHistoryRange = { start: '', end: '' };
 let currentHistoryItems = [];
-let currentHistoryChartType = localStorage.getItem('openicm_hist_chart') || 'bar';
+let currentHistoryChartType = localStorage.getItem('openicm_hist_chart') || 'area';
+let currentLiveChartType = localStorage.getItem('openicm_live_chart') || 'area';
 let currentHistoryMetric = 'energy';
-let currentDayMetric = 'power';
+let currentDayMetrics = (() => {
+  try {
+    const saved = JSON.parse(localStorage.getItem('openicm_day_metrics') || 'null');
+    if (Array.isArray(saved) && saved.length) return saved;
+  } catch (_) {}
+  return ['pv', 'batt_w', 'grid_w', 'load_w'];
+})();
+let calViewYear = new Date().getFullYear();
+let calViewMonth = new Date().getMonth();
+let historyMinYear = new Date().getFullYear() - 4;
 let tempToggles = { inv: true, pi: true, batt: true };
 let tempInvMode = 'avg';
+let tempWindowDays = Math.max(1, Math.min(30, parseInt(localStorage.getItem('openicm_temp_window_days') || '30', 10) || 30));
+let tempPanEndIdx = null;
 let selectedAutoMode = 'scheduled';
 let _historyLoadSeq = 0;
 let _battMetaStates = ['Idle'];
@@ -43,6 +55,33 @@ function toDisplayTemp(c) {
 
 function fmtTemp(c, decimals = 1) {
   return `${toDisplayTemp(c).toFixed(decimals)} ${tempUnitLabel()}`;
+}
+
+function getBattNomV() {
+  const liveV = Number((latestTelemetry && latestTelemetry.battery_voltage) || 0);
+  if (liveV >= 10 && liveV <= 600) return liveV;
+  const specV = Number((activeModelSpec && activeModelSpec.battery_nominal_v) || 0);
+  if (specV >= 10) return specV;
+  return 51.2;
+}
+
+function kwhToAh(kwh) {
+  const v = getBattNomV();
+  return v > 0 ? (Number(kwh || 0) * 1000) / v : 0;
+}
+
+function ahToKwh(ah) {
+  return (Number(ah || 0) * getBattNomV()) / 1000;
+}
+
+function fmtKwhAh(kwh, dec = 2) {
+  const k = Number(kwh || 0);
+  return `${k.toFixed(dec)} kWh (${Math.round(kwhToAh(k))} Ah)`;
+}
+
+function fmtAhKwh(ah, dec = 0) {
+  const a = Number(ah || 0);
+  return `${a.toFixed(dec)} Ah (${ahToKwh(a).toFixed(1)} kWh)`;
 }
 
 function formatAlarmSource(inverterId, shortForm = false) {
@@ -177,8 +216,10 @@ async function api(url, opts = {}) {
   return data;
 }
 
+const VIEWER_ALLOWED_TABS = ['dashboard', 'powerflow', 'history'];
+
 function switchTab(tabName) {
-  if (currentUser && currentUser.role === 'viewer' && tabName !== 'dashboard') {
+  if (currentUser && currentUser.role === 'viewer' && !VIEWER_ALLOWED_TABS.includes(tabName)) {
     return;
   }
   activeTab = tabName;
@@ -187,6 +228,9 @@ function switchTab(tabName) {
   if (tabName === 'dashboard') {
     if (latestTelemetry) renderDashboardInverterCards(latestTelemetry);
     loadLiveTrends();
+  }
+  if (tabName === 'powerflow' && latestStatusData) {
+    renderPowerFlow(latestStatusData);
   }
   if (tabName === 'bms' && latestBms !== null) { renderBmsPanel(latestBms); }
   if (tabName === 'schedule') { loadSchedule(); loadTariffRates(); }
@@ -343,12 +387,17 @@ function renderStatus(data) {
 
   // 2. Battery SOC (Inverse color scheme: <=10% red, 10-25% orange, 25-50% amber, 50-100% green)
   const waitingForCycle = !!(data.soc_method && data.soc_method.waiting_for_cycle);
+  const waitingForBms = !!(data.soc_method && data.soc_method.waiting_for_bms);
   const socPct = Math.max(0, Math.min(100, Number(tel.battery_soc || 0)));
   const battSocEl = $('kpiBattSoc');
   if (waitingForCycle) {
     battSocEl.textContent = 'Waiting for full charge/discharge cycle';
     battSocEl.classList.add('kpi-value-waiting');
     setKpiBar('kpiBattBar', 0, 'rgba(245, 158, 11, 0.16)');
+  } else if (waitingForBms) {
+    battSocEl.textContent = 'Waiting for accurate battery...';
+    battSocEl.classList.add('kpi-value-waiting');
+    setKpiBar('kpiBattBar', 0, 'rgba(16, 185, 129, 0.14)');
   } else {
     battSocEl.textContent = `${socPct.toFixed(0)}%`;
     battSocEl.classList.remove('kpi-value-waiting');
@@ -449,6 +498,40 @@ function renderStatus(data) {
     badge.classList.add('hidden');
   }
 
+  // Mandatory-Action Blue Banner: Tailscale Key Expiry (<= 14 days left; visible to ALL roles including Viewer!)
+  const tsExp = data.tailscale_expiry || {};
+  const tsBanner = $('tailscaleExpiryBanner');
+  if (tsBanner) {
+    const showTsWarn = !!(
+      tsExp.connected
+      && !tsExp.key_expiry_disabled
+      && tsExp.days_until_expiry != null
+      && Number(tsExp.days_until_expiry) <= 14
+    );
+    tsBanner.classList.toggle('hidden', !showTsWarn);
+    if (showTsWarn && $('tailscaleExpiryBannerText')) {
+      const dLeft = Number(tsExp.days_until_expiry);
+      const dayTxt = dLeft <= 0 ? 'today / expired' : `in ${dLeft} day${dLeft === 1 ? '' : 's'}`;
+      $('tailscaleExpiryBannerText').textContent = `Remote Access (Tailscale) key expires ${dayTxt}${tsExp.key_expiry_date ? ' (' + tsExp.key_expiry_date + ')' : ''} — re-authenticate or disable key expiry in Tailscale Admin.`;
+    }
+  }
+
+  // Mandatory-Action Blue Banner: Low SD Card Storage (< 1 GB free; visible to ALL roles)
+  const stg = data.storage || {};
+  const diskBanner = $('lowDiskBanner');
+  if (diskBanner) {
+    const showDiskWarn = !!stg.low_disk;
+    diskBanner.classList.toggle('hidden', !showDiskWarn);
+    if (showDiskWarn && $('lowDiskBannerText')) {
+      $('lowDiskBannerText').textContent = `SD card storage low (${Math.round(stg.free_mb || 0)} MB free · DB ${Number(stg.db_size_mb || 0).toFixed(1)} MB) — OpenICM auto-trims oldest 15s trends below 500 MB (daily/hourly history is preserved).`;
+    }
+  }
+  if ($('storageSummaryText') && stg.total_mb > 0) {
+    const freeGb = (Number(stg.free_mb || 0) / 1024).toFixed(1);
+    const totGb = (Number(stg.total_mb || 0) / 1024).toFixed(1);
+    $('storageSummaryText').textContent = `${freeGb} GB free of ${totGb} GB (${Number(stg.used_pct || 0).toFixed(0)}% used) · OpenICM DB: ${Number(stg.db_size_mb || 0).toFixed(1)} MB`;
+  }
+
   // Render active alarms list on Inverters tab
   const alarmList = $('activeAlarmsList');
   if (alarms.length === 0) {
@@ -465,6 +548,9 @@ function renderStatus(data) {
   // Only rebuild heavy tab DOMs when their tab is actively visible (major Pi CPU speedup)
   if (activeTab === 'dashboard') {
     renderDashboardInverterCards(tel);
+  }
+  if (activeTab === 'powerflow') {
+    renderPowerFlow(data);
   }
   if (activeTab === 'inverters') {
     renderInverterDeepDive(tel);
@@ -523,6 +609,277 @@ function getPvBarColor(pct) {
   return `rgba(245, 158, 11, ${(0.14 + (pct / 100) * 0.24).toFixed(2)})`;
 }
 
+let _lastPfArtKey = '';
+let pfGenDisplayMode = localStorage.getItem('openicm_pf_gen_mode') || 'auto';
+let pfAuxDisplayMode = localStorage.getItem('openicm_pf_aux_mode') || 'auto';
+
+function onPfCardModeChange(which, val) {
+  const mode = (val === 'show' || val === 'hide') ? val : 'auto';
+  if (which === 'gen') {
+    pfGenDisplayMode = mode;
+    localStorage.setItem('openicm_pf_gen_mode', mode);
+  } else {
+    pfAuxDisplayMode = mode;
+    localStorage.setItem('openicm_pf_aux_mode', mode);
+  }
+  if (latestStatusData) renderPowerFlow(latestStatusData);
+  showToast('Power Flow display preference saved');
+}
+
+function getInverterCartoonSvg(family) {
+  const f = String(family || 'voltronic_pi30max').toLowerCase();
+  if (f === 'deye_modbus') {
+    // Stylized Deye / SunSynk / Sol-Ark: white chassis, angled charcoal hood, color touchscreen LCD, side fins
+    return `
+      <rect x="6" y="18" width="6" height="90" rx="2" fill="#94a3b8"/>
+      <rect x="96" y="18" width="6" height="90" rx="2" fill="#94a3b8"/>
+      <rect x="12" y="8" width="84" height="114" rx="12" fill="#f8fafc" stroke="#334155" stroke-width="2.5"/>
+      <path d="M12 20 Q12 8 24 8 L84 8 Q96 8 96 20 L96 40 L12 52 Z" fill="#1e293b"/>
+      <rect x="54" y="54" width="34" height="24" rx="4" fill="#0ea5e9" stroke="#0369a1" stroke-width="1.8"/>
+      <rect x="58" y="58" width="12" height="6" rx="1.5" fill="#fde047"/>
+      <rect x="73" y="58" width="11" height="6" rx="1.5" fill="#34d399"/>
+      <rect x="58" y="67" width="26" height="7" rx="1.5" fill="#e0f2fe"/>
+      <circle cx="28" cy="66" r="6" fill="#10b981" stroke="#047857" stroke-width="1.6"/>
+      <rect x="22" y="92" width="64" height="12" rx="4" fill="#e2e8f0"/>
+      <rect x="28" y="122" width="10" height="7" rx="2" fill="#ef4444"/>
+      <rect x="49" y="122" width="10" height="7" rx="2" fill="#334155"/>
+      <rect x="70" y="122" width="10" height="7" rx="2" fill="#0284c7"/>
+    `;
+  }
+  if (f === 'growatt_modbus') {
+    // Stylized Growatt SPF / SPH: white chassis, vibrant orange top accent + glossy black vertical strip
+    return `
+      <rect x="12" y="8" width="84" height="114" rx="13" fill="#ffffff" stroke="#475569" stroke-width="2.5"/>
+      <path d="M12 21 Q12 8 25 8 L83 8 Q96 8 96 21 L96 32 L12 32 Z" fill="#f97316"/>
+      <rect x="38" y="32" width="32" height="88" rx="4" fill="#0f172a"/>
+      <rect x="42" y="44" width="24" height="18" rx="3" fill="#38bdf8" stroke="#0284c7" stroke-width="1.4"/>
+      <line x1="46" y1="53" x2="62" y2="53" stroke="#ffffff" stroke-width="2" stroke-linecap="round"/>
+      <circle cx="54" cy="76" r="5" fill="#22c55e"/>
+      <circle cx="46" cy="92" r="2.2" fill="#94a3b8"/>
+      <circle cx="54" cy="92" r="2.2" fill="#94a3b8"/>
+      <circle cx="62" cy="92" r="2.2" fill="#94a3b8"/>
+      <rect x="28" y="122" width="10" height="7" rx="2" fill="#ef4444"/>
+      <rect x="49" y="122" width="10" height="7" rx="2" fill="#334155"/>
+      <rect x="70" y="122" width="10" height="7" rx="2" fill="#0284c7"/>
+    `;
+  }
+  if (f === 'voltronic_pi30') {
+    // Stylized Axpert King / MKS / VM / PIP: crisp white body + iconic royal-blue front panel + green/cyan LCD
+    return `
+      <rect x="12" y="8" width="84" height="114" rx="11" fill="#f8fafc" stroke="#334155" stroke-width="2.5"/>
+      <rect x="18" y="14" width="72" height="58" rx="8" fill="#1d4ed8"/>
+      <rect x="28" y="24" width="52" height="24" rx="4" fill="#bae6fd" stroke="#0284c7" stroke-width="1.8"/>
+      <line x1="34" y1="33" x2="62" y2="33" stroke="#0369a1" stroke-width="2.2" stroke-linecap="round"/>
+      <line x1="34" y1="41" x2="54" y2="41" stroke="#0284c7" stroke-width="1.8" stroke-linecap="round"/>
+      <circle cx="34" cy="60" r="3" fill="#4ade80"/>
+      <circle cx="48" cy="60" r="3" fill="#fbbf24"/>
+      <circle cx="62" cy="60" r="3" fill="#94a3b8"/>
+      <circle cx="74" cy="60" r="3" fill="#94a3b8"/>
+      <g stroke="#cbd5e1" stroke-width="2.5" stroke-linecap="round">
+        <line x1="24" y1="86" x2="84" y2="86"/><line x1="24" y1="95" x2="84" y2="95"/><line x1="24" y1="104" x2="84" y2="104"/>
+      </g>
+      <rect x="28" y="122" width="10" height="7" rx="2" fill="#ef4444"/>
+      <rect x="49" y="122" width="10" height="7" rx="2" fill="#334155"/>
+      <rect x="70" y="122" width="10" height="7" rx="2" fill="#0284c7"/>
+    `;
+  }
+  if (f === 'voltronic_pi18' || f === 'voltronic_pi17' || f === 'voltronic_pi16') {
+    // Stylized InfiniSolar / MPI Hybrid: tall silver-white cabinet, dark charcoal visor, wide blue LCD
+    return `
+      <rect x="8" y="16" width="5" height="94" rx="2" fill="#94a3b8"/>
+      <rect x="95" y="16" width="5" height="94" rx="2" fill="#94a3b8"/>
+      <rect x="13" y="8" width="82" height="114" rx="12" fill="#f1f5f9" stroke="#334155" stroke-width="2.5"/>
+      <rect x="19" y="16" width="70" height="44" rx="7" fill="#1e293b"/>
+      <rect x="27" y="24" width="54" height="20" rx="3" fill="#38bdf8"/>
+      <line x1="33" y1="34" x2="75" y2="34" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round"/>
+      <circle cx="34" cy="52" r="2.5" fill="#34d399"/>
+      <circle cx="48" cy="52" r="2.5" fill="#fbbf24"/>
+      <circle cx="62" cy="52" r="2.5" fill="#60a5fa"/>
+      <rect x="24" y="72" width="60" height="36" rx="6" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="1.5"/>
+      <rect x="28" y="122" width="10" height="7" rx="2" fill="#ef4444"/>
+      <rect x="49" y="122" width="10" height="7" rx="2" fill="#334155"/>
+      <rect x="70" y="122" width="10" height="7" rx="2" fill="#0284c7"/>
+    `;
+  }
+  // Default: Voltronic PI30MAX (Axpert MAX II / MAX E / MKS2-11000 / Ultra)
+  // Iconic curved white vertical chassis + signature glowing RGB LED ring around round dark LCD!
+  return `
+    <rect x="12" y="8" width="84" height="114" rx="16" fill="#ffffff" stroke="#334155" stroke-width="2.5"/>
+    <path d="M18 16 Q54 10 90 16 L90 112 Q54 118 18 112 Z" fill="#f1f5f9"/>
+    <circle cx="54" cy="52" r="28" fill="none" stroke="url(#pfRgbRing)" stroke-width="5.5"/>
+    <circle cx="54" cy="52" r="22" fill="#0f172a" stroke="#334155" stroke-width="1.5"/>
+    <rect x="38" y="42" width="32" height="15" rx="3" fill="#0ea5e9"/>
+    <line x1="43" y1="49.5" x2="65" y2="49.5" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round"/>
+    <circle cx="44" cy="64" r="2.2" fill="#4ade80"/>
+    <circle cx="54" cy="64" r="2.2" fill="#fbbf24"/>
+    <circle cx="64" cy="64" r="2.2" fill="#38bdf8"/>
+    <g stroke="#cbd5e1" stroke-width="2.4" stroke-linecap="round">
+      <line x1="28" y1="90" x2="80" y2="90"/>
+      <line x1="32" y1="98" x2="76" y2="98"/>
+      <line x1="36" y1="106" x2="72" y2="106"/>
+    </g>
+    <rect x="28" y="122" width="10" height="7" rx="2" fill="#ef4444"/>
+    <rect x="49" y="122" width="10" height="7" rx="2" fill="#334155"/>
+    <rect x="70" y="122" width="10" height="7" rx="2" fill="#0284c7"/>
+  `;
+}
+
+function renderPowerFlow(data) {
+  if (!data || !data.telemetry) return;
+  const tel = data.telemetry;
+  const invs = tel.inverters || [];
+  const connected = invs.filter(i => i.connected);
+  const ts = data.today_solar || {};
+  const socInfo = data.soc_method || {};
+  const bank = data.bms || latestBms;
+
+  const setText = (id, txt) => { const el = $(id); if (el) el.textContent = txt; };
+
+  // Center Inverter node (with dynamic stylized cartoon artwork matching active family)
+  const family = (activeModelSpec && activeModelSpec.family) || 'voltronic_pi30max';
+  if (_lastPfArtKey !== family) {
+    _lastPfArtKey = family;
+    const artEl = $('pfInvArtwork');
+    if (artEl) artEl.innerHTML = getInverterCartoonSvg(family);
+  }
+  const shortModel = (activeModelSpec && activeModelSpec.name)
+    ? String(activeModelSpec.name).split('(')[0].split('/')[0].trim().slice(0, 18)
+    : 'INVERTER';
+  setText('pfModePill', tel.system_mode || '--');
+  setText('pfInvMode', `${shortModel} · ${(tel.system_mode || 'ONLINE').toUpperCase()}`);
+  setText('pfInvOnline', `${connected.length}/${invs.length} Inverters Online`);
+  setText('pfInvTemp', `Max Temp: ${fmtTemp(tel.max_temp_c || 0, 0)}`);
+
+  // Top Solar node
+  const pvW = Math.round(tel.total_pv_w || 0);
+  const peakW = Math.max(Number(ts.peak_pv_w || 0), pvW);
+  const pvTodayKwh = Number(ts.pv_kwh || 0);
+  setText('pfSolarW', `${pvW} W`);
+  setText('pfSolarPeak', `Peak: ${peakW >= 1000 ? (peakW / 1000).toFixed(2) + ' kW' : Math.round(peakW) + ' W'}`);
+  setText('pfSolarToday', `Today: ${fmtKwhAh(pvTodayKwh, 1)}`);
+
+  // Left Grid node (supports bi-directional Grid Export on hybrid inverters!)
+  const gridW = Math.round(tel.total_grid_w || 0);
+  const gridExporting = gridW < -20;
+  setText('pfGridW', gridExporting ? `-${Math.abs(gridW)} W` : `${gridW} W`);
+  setText('pfGridMeta', `${Number(tel.grid_voltage || 0).toFixed(1)} V · ${Number(tel.grid_frequency || 0).toFixed(1)} Hz${gridExporting ? ' · Exporting' : ''}`);
+  const rateTxt = data.current_tariff
+    ? `${Number(data.current_tariff.unit_rate_pence).toFixed(2)} ${data.tariff_unit || 'p/kWh'}`
+    : 'Schedule';
+  setText('pfGridTariff', `Tariff: ${rateTxt}`);
+  const gridKwh = Number(ts.grid_kwh || 0);
+  setText('pfGridToday', `Today: ${gridKwh.toFixed(1)} kWh`);
+  setText('pfGridTodayAh', `(${Math.round(kwhToAh(gridKwh))} Ah)`);
+
+  // Capability-gated Generator (Dual AC Input) & Non-Critical / Smart Load (Dual AC Output)
+  // Default 'auto': only shown when live AC In 2 / AC Out 2 activity is detected, with manual Show/Hide override!
+  const hasDualAcIn = !!(activeModelSpec && activeModelSpec.features && activeModelSpec.features.dual_ac_input);
+  const genLiveW = invs.reduce((s, i) => s + Number(i.gen_watts || i.ac_in2_watts || 0), 0);
+  const showGen = hasDualAcIn && (pfGenDisplayMode === 'show' || (pfGenDisplayMode === 'auto' && genLiveW > 20));
+  ['pfGenGroup', 'pfTrackGen', 'pfFlowGen'].forEach(id => {
+    const el = $(id);
+    if (el) el.classList.toggle('hidden', !showGen);
+  });
+  if (showGen) {
+    setText('pfGenW', genLiveW > 20 ? `${Math.round(genLiveW)} W` : 'Standby');
+    setText('pfGenMeta', genLiveW > 20 ? 'Generator Active' : 'Dual AC Input Ready');
+  }
+
+  const hasDualAcOut = !!(activeModelSpec && activeModelSpec.features && activeModelSpec.features.dual_ac_output);
+  const auxLiveW = invs.reduce((s, i) => s + Number(i.ac_out2_watts || i.smart_load_watts || 0), 0);
+  const showAux = hasDualAcOut && (pfAuxDisplayMode === 'show' || (pfAuxDisplayMode === 'auto' && auxLiveW > 20));
+  ['pfAuxLoadGroup', 'pfTrackAuxLoad', 'pfFlowAuxLoad'].forEach(id => {
+    const el = $(id);
+    if (el) el.classList.toggle('hidden', !showAux);
+  });
+  if (showAux) {
+    setText('pfAuxLoadW', auxLiveW > 20 ? `${Math.round(auxLiveW)} W` : 'AC Out 2');
+    setText('pfAuxLoadMeta', auxLiveW > 20 ? 'Non-Critical Output Active' : 'Dual AC Output Ready');
+  }
+
+  // Bottom Battery node (with BMS online count moved cleanly into Battery Bank!)
+  const battW = Math.round(tel.total_battery_w || 0);
+  const battSign = battW > 0 ? '+' : '';
+  const battState = battW > 40 ? 'Charging' : battW < -40 ? 'Discharging' : 'Idle';
+  const waitingSoc = !!(socInfo.waiting_for_cycle || socInfo.waiting_for_bms);
+  const socPct = Math.max(0, Math.min(100, Number(tel.battery_soc || 0)));
+  setText('pfBattSocIcon', waitingSoc ? '--%' : `${socPct.toFixed(0)}%`);
+  if (bank && bank.total_packs > 0) {
+    setText('pfBattOnline', `${bank.connected_count || 0}/${bank.total_packs} Packs Online`);
+  } else {
+    setText('pfBattOnline', '');
+  }
+  const fillEl = $('pfBattFill');
+  if (fillEl) {
+    // Battery inner height: y=15 (top) to y=111 (bottom) -> max height 96
+    const h = waitingSoc ? 14 : Math.max(6, Math.round((socPct / 100) * 96));
+    fillEl.setAttribute('y', String(111 - h));
+    fillEl.setAttribute('height', String(h));
+  }
+  setText('pfBattW', `${battSign}${battW} W`);
+  setText('pfBattVA', `${Number(tel.battery_voltage || 0).toFixed(1)} V · ${Number(tel.battery_amps || 0) > 0 ? '+' : ''}${Number(tel.battery_amps || 0).toFixed(1)} A · ${battState}`);
+  let remAh = null;
+  if (socInfo.mode === 'rs485' && bank && bank.connected_count > 0) remAh = Number(bank.total_remaining_ah || 0);
+  else if (socInfo.mode === 'coulomb' && !socInfo.waiting_for_cycle) remAh = Number(socInfo.remaining_ah || 0);
+  setText('pfBattAh', remAh != null ? `Remaining: ${fmtAhKwh(remAh, 0)}` : `SOC: ${waitingSoc ? 'Waiting...' : socPct.toFixed(0) + '%'}`);
+  setText('pfBattToday', `Today: +${Number(ts.battery_charge_kwh || 0).toFixed(1)} / -${Number(ts.battery_discharge_kwh || 0).toFixed(1)} kWh`);
+
+  // Right Home Load node (kWh & Ah on clean non-overflowing lines!)
+  const loadW = Math.round(tel.total_load_w || 0);
+  const loadInvs = connected.filter(i => i.role !== 'charger_only');
+  const activeLoad = loadInvs.length ? loadInvs : connected;
+  const loadPct = activeLoad.length ? activeLoad.reduce((s, i) => s + (i.load_percent || 0), 0) / activeLoad.length : 0;
+  const loadV = activeLoad.length ? activeLoad.reduce((s, i) => s + (i.ac_output_voltage || 0), 0) / activeLoad.length : 0;
+  const loadA = loadV > 10 ? (loadW / loadV) : 0;
+  const loadKwh = Number(ts.load_kwh || 0);
+  setText('pfLoadW', `${loadW} W`);
+  setText('pfLoadPct', `${loadPct.toFixed(0)}% Load`);
+  setText('pfLoadVA', `${loadV.toFixed(1)} V · ${loadA.toFixed(1)} A`);
+  setText('pfLoadToday', `Today: ${loadKwh.toFixed(1)} kWh`);
+  setText('pfLoadTodayAh', `(${Math.round(kwhToAh(loadKwh))} Ah)`);
+
+  // Animated flow paths
+  const setFlow = (id, active, reverse = false, extraCls = null) => {
+    const el = $(id);
+    if (!el) return;
+    el.classList.toggle('active', !!active);
+    el.classList.toggle('reverse', !!reverse);
+    if (extraCls) el.classList.toggle(extraCls, !!reverse);
+  };
+  setFlow('pfFlowSolar', pvW > 20, false);
+  setFlow('pfFlowGrid', Math.abs(gridW) > 20, gridExporting, 'exporting');
+  setFlow('pfFlowBatt', Math.abs(battW) > 30, battW < -30);
+  if (showGen) setFlow('pfFlowGen', genLiveW > 20, false);
+  if (showAux) setFlow('pfFlowAuxLoad', auxLiveW > 20, false);
+
+  // Home Load output flow: color-coded by live energy source(s) & interspersed when blending!
+  const loadActiveSources = [];
+  if (loadW > 20) {
+    if (pvW > 30) loadActiveSources.push('pfFlowLoadSolar');
+    if (battW < -30) loadActiveSources.push('pfFlowLoadBatt');
+    if (gridW > 30) loadActiveSources.push('pfFlowLoadGrid');
+    if (loadActiveSources.length === 0) {
+      loadActiveSources.push(gridW >= pvW ? 'pfFlowLoadGrid' : 'pfFlowLoadSolar');
+    }
+  }
+  const allLoadPaths = ['pfFlowLoadSolar', 'pfFlowLoadBatt', 'pfFlowLoadGrid'];
+  const nSrc = loadActiveSources.length;
+  allLoadPaths.forEach((id) => {
+    const el = $(id);
+    if (!el) return;
+    const idx = loadActiveSources.indexOf(id);
+    const active = idx !== -1;
+    el.classList.toggle('active', active);
+    el.classList.toggle('blend-2', active && nSrc === 2);
+    el.classList.toggle('blend-3', active && nSrc >= 3);
+    if (active && nSrc >= 2) {
+      el.style.animationDelay = `${(-idx * (1.05 / nSrc)).toFixed(2)}s`;
+    } else {
+      el.style.animationDelay = '';
+    }
+  });
+}
+
 function renderDashboardInverterCards(tel) {
   const invHtml = tel.inverters.map(inv => {
     const roleTag = inv.role === 'charger_only'
@@ -534,9 +891,10 @@ function renderDashboardInverterCards(tel) {
     const statusDotTitle = usbOnline
       ? 'Direct USB connected'
       : (inv.via_parallel_bus ? (inv.last_error || 'USB offline — reading live via parallel bus') : 'Inverter offline');
-    const modeLabel = inv.via_parallel_bus
-      ? `${inv.work_mode} · PARALLEL`
-      : (inv.connected ? inv.work_mode : 'OFFLINE');
+    const modeLabel = inv.connected ? inv.work_mode : 'OFFLINE';
+    const parallelStackHtml = inv.via_parallel_bus
+      ? `<div class="inv-comms-via">comms via</div><span class="pill pill-parallel-via">Parallel</span>`
+      : '';
     return `
     <div class="inv-card" onclick="inspectInverter(${inv.inverter_id})">
       <div class="inv-card-head">
@@ -544,9 +902,12 @@ function renderDashboardInverterCards(tel) {
           <strong>${inv.name}</strong> ${roleTag}
           <div class="muted">${inv.parallel_role || 'Parallel'} · ${inv.firmware_main || 'N/A'}</div>
         </div>
-        <div class="inv-head-right">
-          <span class="pill">${modeLabel}</span>
-          <span class="inv-status-dot ${usbOnline ? 'online' : ''}" title="${statusDotTitle}"></span>
+        <div class="inv-head-stack">
+          <div class="inv-head-right">
+            <span class="pill">${modeLabel}</span>
+            <span class="inv-status-dot ${usbOnline ? 'online' : ''}" title="${statusDotTitle}"></span>
+          </div>
+          ${parallelStackHtml}
         </div>
       </div>
       <div class="inv-stats">
@@ -592,7 +953,9 @@ function renderBmsPanel(bank) {
   $('bmsBankV').textContent = `${Number(bank.avg_voltage || 0).toFixed(2)} V`;
   const bSign = (bank.total_current || 0) >= 0 ? '+' : '';
   $('bmsBankI').textContent = `${bSign}${Number(bank.total_current || 0).toFixed(1)} A (${Math.round(bank.total_watts || 0)} W)`;
-  $('bmsBankAh').textContent = `${Number(bank.total_remaining_ah || 0).toFixed(0)} / ${Number(bank.total_capacity_ah || 0).toFixed(0)} Ah`;
+  const bankRemAh = Number(bank.total_remaining_ah || 0);
+  const bankCapAh = Number(bank.total_capacity_ah || 0);
+  $('bmsBankAh').textContent = `${bankRemAh.toFixed(0)} / ${bankCapAh.toFixed(0)} Ah (${ahToKwh(bankRemAh).toFixed(1)} / ${ahToKwh(bankCapAh).toFixed(1)} kWh)`;
   $('bmsBankDelta').textContent = `${Number(bank.max_cell_delta_mv || 0).toFixed(1)} mV`;
 
   const packs = bank.packs;
@@ -635,7 +998,9 @@ function renderBmsPanel(bank) {
   const sign = (bms.pack_current || 0) >= 0 ? '+' : '';
   $('bmsPackI').textContent = `${sign}${Number(bms.pack_current || 0).toFixed(1)} A (${Math.round(bms.pack_watts || 0)} W)`;
   $('bmsDeltaMv').textContent = `${Number(bms.cell_delta_mv || 0).toFixed(1)} mV`;
-  $('bmsRemAh').textContent = `${Number(bms.remaining_ah || 0).toFixed(0)} / ${Number(bms.capacity_ah || 0).toFixed(0)} Ah (${bms.cycles || 0} cyc)`;
+  const pRemAh = Number(bms.remaining_ah || 0);
+  const pCapAh = Number(bms.capacity_ah || 0);
+  $('bmsRemAh').textContent = `${pRemAh.toFixed(0)} / ${pCapAh.toFixed(0)} Ah (${ahToKwh(pRemAh).toFixed(1)} kWh · ${bms.cycles || 0} cyc)`;
 
   const cells = bms.cell_voltages || [];
   $('bmsCellSummary').textContent = cells.length
@@ -965,7 +1330,24 @@ function _parseTrendMs(ts) {
   return Date.parse(String(ts).replace(' ', 'T'));
 }
 
+function onLiveChartTypeChange(val) {
+  currentLiveChartType = val || 'line';
+  localStorage.setItem('openicm_live_chart', currentLiveChartType);
+  if (liveChart) {
+    try { liveChart.destroy(); } catch (_) {}
+    liveChart = null;
+  }
+  renderLiveTrendChart();
+}
+
+function onTimezoneSelectChange(val) {
+  if (val === '__browser__') {
+    matchBrowserTimezone();
+  }
+}
+
 function renderLiveTrendChart() {
+  if ($('liveChartType')) $('liveChartType').value = currentLiveChartType;
   const allItems = cachedLiveTrends || [];
   let items = allItems;
   let winLabel = '';
@@ -994,14 +1376,24 @@ function renderLiveTrendChart() {
     items.map(i => i.load_w),
   ];
 
-  if (liveChart && liveChart.canvas && liveChart.canvas.isConnected) {
+  const isBar = currentLiveChartType === 'bar' || currentLiveChartType === 'stacked';
+  const isStacked = currentLiveChartType === 'stacked';
+  const isArea = currentLiveChartType === 'area';
+  const chartJsType = isBar ? 'bar' : 'line';
+
+  if (liveChart && liveChart.canvas && liveChart.canvas.isConnected && liveChart.config.type === chartJsType) {
     try {
       liveChart.data.labels = labels;
       seriesData.forEach((arr, idx) => {
-        if (liveChart.data.datasets[idx]) liveChart.data.datasets[idx].data = arr;
+        if (liveChart.data.datasets[idx]) {
+          liveChart.data.datasets[idx].data = arr;
+          liveChart.data.datasets[idx].fill = isArea;
+        }
       });
       if (liveChart.data.datasets[3]) liveChart.data.datasets[3].borderColor = th.loadColor;
       liveChart.options.plugins.legend.labels.color = th.text;
+      liveChart.options.scales.x.stacked = isStacked;
+      liveChart.options.scales.y.stacked = isStacked;
       liveChart.options.scales.x.ticks.color = th.tick;
       liveChart.options.scales.y.ticks.color = th.tick;
       liveChart.options.scales.x.grid.color = th.grid;
@@ -1019,15 +1411,25 @@ function renderLiveTrendChart() {
 
   const canvas = $('liveTrendChart');
   if (!canvas) return;
+  const mkDs = (label, data, color, areaFill) => ({
+    label,
+    data,
+    borderColor: color,
+    backgroundColor: !isBar ? areaFill : color,
+    fill: isArea,
+    tension: 0.25,
+    pointRadius: 0,
+    hidden: !!hiddenTrendSeries[label],
+  });
   liveChart = createChartSafe('liveTrendChart', {
-    type: 'line',
+    type: chartJsType,
     data: {
       labels,
       datasets: [
-        { label: 'Solar PV (W)', data: seriesData[0], borderColor: '#f59e0b', backgroundColor: '#f59e0b', tension: 0.25, pointRadius: 0, hidden: !!hiddenTrendSeries['Solar PV (W)'] },
-        { label: 'Battery (W)', data: seriesData[1], borderColor: '#10b981', backgroundColor: '#10b981', tension: 0.25, pointRadius: 0, hidden: !!hiddenTrendSeries['Battery (W)'] },
-        { label: 'Grid (W)', data: seriesData[2], borderColor: '#ef4444', backgroundColor: '#ef4444', tension: 0.25, pointRadius: 0, hidden: !!hiddenTrendSeries['Grid (W)'] },
-        { label: 'Home Load (W)', data: seriesData[3], borderColor: th.loadColor, backgroundColor: th.loadColor, tension: 0.25, pointRadius: 0, hidden: !!hiddenTrendSeries['Home Load (W)'] },
+        mkDs('Solar PV (W)', seriesData[0], '#f59e0b', 'rgba(245, 158, 11, 0.20)'),
+        mkDs('Battery (W)', seriesData[1], '#10b981', 'rgba(16, 185, 129, 0.20)'),
+        mkDs('Grid (W)', seriesData[2], '#ef4444', 'rgba(239, 68, 68, 0.20)'),
+        mkDs('Home Load (W)', seriesData[3], th.loadColor, 'rgba(124, 58, 237, 0.18)'),
       ],
     },
     options: {
@@ -1053,8 +1455,8 @@ function renderLiveTrendChart() {
         },
       },
       scales: {
-        x: { ticks: { color: th.tick, maxTicksLimit: 12 }, grid: { color: th.grid } },
-        y: { ticks: { color: th.tick }, grid: { color: th.grid } },
+        x: { stacked: isStacked, ticks: { color: th.tick, maxTicksLimit: 12 }, grid: { color: th.grid } },
+        y: { stacked: isStacked, ticks: { color: th.tick }, grid: { color: th.grid } },
       },
     },
   });
@@ -1390,11 +1792,11 @@ async function saveAutomationSettings() {
 // ---------- History Explorer (Active Range Highlight, Chart Type Switcher, 24h KPIs & Year Sync) ----------
 function updateHistoryButtonHighlight(period, days) {
   const map = {
-    histBtnDaily: period === 'daily' && days <= 30,
-    histBtnDaily90: period === 'daily' && days > 30,
-    histBtnWeekly: period === 'weekly',
-    histBtnMonthly: period === 'monthly',
-    histBtnYearly: period === 'yearly',
+    histBtnWeek: period === 'daily' && days <= 7,
+    histBtnMonth: period === 'daily' && days > 7 && days <= 31,
+    histBtnQuarter: period === 'daily' && days > 31,
+    histBtnYear: period === 'monthly',
+    histBtnAllTime: period === 'yearly',
   };
   Object.entries(map).forEach(([id, active]) => {
     const btn = $(id);
@@ -1418,25 +1820,180 @@ function onHistoryChartTypeChange(val) {
 
 function selectHistoryMetric(metric) {
   currentHistoryMetric = metric || 'energy';
-  document.querySelectorAll('#histMetricBar [data-metric]').forEach(b => {
-    const active = b.dataset.metric === currentHistoryMetric;
-    b.classList.toggle('btn-primary', active);
-    b.classList.toggle('btn-secondary', !active);
-  });
-  document.querySelectorAll('.kpi-mini-btn[data-hmetric]').forEach(b => {
-    b.classList.toggle('active', b.dataset.hmetric === currentHistoryMetric);
-  });
+  if ($('historyMetricSelect')) $('historyMetricSelect').value = currentHistoryMetric;
   renderHistoryChart();
 }
 
 function selectDayMetric(metric) {
-  currentDayMetric = metric || 'power';
-  document.querySelectorAll('#dayMetricBar [data-dmetric]').forEach(b => {
-    const active = b.dataset.dmetric === currentDayMetric;
-    b.classList.toggle('btn-primary', active);
-    b.classList.toggle('btn-secondary', !active);
-  });
+  if (metric === 'power') currentDayMetrics = ['pv', 'batt_w', 'grid_w', 'load_w'];
+  else if (metric) currentDayMetrics = [metric];
+  syncDayMetricsUi();
   renderDayDetailChart();
+}
+
+function toggleDayMetricsMenu(evt) {
+  if (evt) evt.stopPropagation();
+  closePrettyCalendar();
+  const menu = $('dayMetricsMenu');
+  if (!menu) return;
+  syncDayMetricsUi();
+  menu.classList.toggle('hidden');
+}
+
+function closeDayMetricsMenu() {
+  const menu = $('dayMetricsMenu');
+  if (menu) menu.classList.add('hidden');
+}
+
+function syncDayMetricsUi() {
+  document.querySelectorAll('#dayMetricsMenu input[data-dchk]').forEach(chk => {
+    chk.checked = currentDayMetrics.includes(chk.dataset.dchk);
+  });
+  if ($('dayMetricsBtn')) {
+    $('dayMetricsBtn').textContent = `📊 Metrics (${currentDayMetrics.length}) ▾`;
+  }
+}
+
+function onDayMetricToggle() {
+  const sel = [];
+  document.querySelectorAll('#dayMetricsMenu input[data-dchk]').forEach(chk => {
+    if (chk.checked) sel.push(chk.dataset.dchk);
+  });
+  currentDayMetrics = sel;
+  localStorage.setItem('openicm_day_metrics', JSON.stringify(currentDayMetrics));
+  syncDayMetricsUi();
+  renderDayDetailChart();
+}
+
+function setDayMetricsPreset(preset) {
+  if (preset === 'power') currentDayMetrics = ['pv', 'batt_w', 'grid_w', 'load_w'];
+  else if (preset === 'all') currentDayMetrics = ['pv', 'batt_w', 'grid_w', 'load_w', 'batt_soc', 'batt_v', 'batt_a', 'grid_v', 'grid_a', 'pv_v', 'pv_a', 'inv_temp'];
+  else currentDayMetrics = [];
+  localStorage.setItem('openicm_day_metrics', JSON.stringify(currentDayMetrics));
+  syncDayMetricsUi();
+  renderDayDetailChart();
+}
+
+// ---------- Pretty Custom Calendar Popover (No Future Years, Centered Year Selector) ----------
+function setDayPickerValue(dateStr) {
+  if ($('dayPicker')) $('dayPicker').value = dateStr || '';
+  if ($('dayPickerBtn')) $('dayPickerBtn').textContent = dateStr ? `📅 ${dateStr}` : '📅 Select Date';
+}
+
+function togglePrettyCalendar(evt) {
+  if (evt) evt.stopPropagation();
+  closeDayMetricsMenu();
+  const pop = $('prettyCalPopover');
+  if (!pop) return;
+  const opening = pop.classList.contains('hidden');
+  if (opening) {
+    const cur = ($('dayPicker') && $('dayPicker').value) || new Date().toISOString().slice(0, 10);
+    const parts = cur.split('-').map(Number);
+    if (parts.length === 3 && parts[0] >= 2000) {
+      calViewYear = Math.min(new Date().getFullYear(), parts[0]);
+      calViewMonth = Math.max(0, Math.min(11, parts[1] - 1));
+    }
+    renderPrettyCalendar();
+    pop.classList.remove('hidden');
+  } else {
+    pop.classList.add('hidden');
+  }
+}
+
+function closePrettyCalendar() {
+  const pop = $('prettyCalPopover');
+  if (pop) pop.classList.add('hidden');
+}
+
+function renderPrettyCalendar() {
+  const now = new Date();
+  const maxYear = now.getFullYear();
+  const maxMonth = now.getMonth();
+  const todayStr = now.toISOString().slice(0, 10);
+  const selectedStr = ($('dayPicker') && $('dayPicker').value) || '';
+
+  if (calViewYear > maxYear) calViewYear = maxYear;
+  if (calViewYear === maxYear && calViewMonth > maxMonth) calViewMonth = maxMonth;
+
+  // Quick year pills: 4 previous years + current year (no future years!)
+  const pillStart = Math.max(2018, maxYear - 4);
+  const pillsEl = $('calYearPills');
+  if (pillsEl) {
+    const yrs = [];
+    for (let y = pillStart; y <= maxYear; y++) yrs.push(y);
+    pillsEl.innerHTML = yrs.map(y =>
+      `<button type="button" class="cal-year-pill ${y === calViewYear ? 'active' : ''}" onclick="onCalYearChange(${y})">${y}</button>`
+    ).join('');
+  }
+  const selEl = $('calYearSelect');
+  if (selEl) {
+    const minY = Math.min(historyMinYear, maxYear - 4);
+    const opts = [];
+    for (let y = maxYear; y >= minY; y--) {
+      opts.push(`<option value="${y}" ${y === calViewYear ? 'selected' : ''}>${y}</option>`);
+    }
+    selEl.innerHTML = opts.join('');
+  }
+
+  const monthNames = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  if ($('calMonthLabel')) $('calMonthLabel').textContent = `${monthNames[calViewMonth]} ${calViewYear}`;
+  if ($('calNextMonthBtn')) {
+    $('calNextMonthBtn').disabled = (calViewYear > maxYear) || (calViewYear === maxYear && calViewMonth >= maxMonth);
+  }
+
+  const grid = $('calDaysGrid');
+  if (!grid) return;
+  const firstDay = new Date(Date.UTC(calViewYear, calViewMonth, 1));
+  const startOffset = (firstDay.getUTCDay() + 6) % 7; // Monday = 0
+  const daysInMonth = new Date(Date.UTC(calViewYear, calViewMonth + 1, 0)).getUTCDate();
+  let html = '';
+  for (let i = 0; i < startOffset; i++) html += '<span></span>';
+  for (let d = 1; d <= daysInMonth; d++) {
+    const ds = `${calViewYear}-${String(calViewMonth + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    const isFuture = ds > todayStr;
+    const cls = ['cal-day', ds === todayStr ? 'today' : '', ds === selectedStr ? 'selected' : ''].filter(Boolean).join(' ');
+    html += `<button type="button" class="${cls}" ${isFuture ? 'disabled' : `onclick="selectCalDate('${ds}')"`}>${d}</button>`;
+  }
+  grid.innerHTML = html;
+}
+
+function onCalYearChange(y) {
+  const maxY = new Date().getFullYear();
+  calViewYear = Math.min(maxY, parseInt(y, 10) || maxY);
+  renderPrettyCalendar();
+}
+
+function nudgeCalMonth(delta) {
+  calViewMonth += delta;
+  if (calViewMonth < 0) { calViewMonth = 11; calViewYear -= 1; }
+  if (calViewMonth > 11) { calViewMonth = 0; calViewYear += 1; }
+  renderPrettyCalendar();
+}
+
+function selectCalDate(dateStr) {
+  setDayPickerValue(dateStr);
+  closePrettyCalendar();
+  onDayPickerChange(dateStr);
+}
+
+function selectCalToday() {
+  selectCalDate(new Date().toISOString().slice(0, 10));
+}
+
+document.addEventListener('click', () => {
+  closePrettyCalendar();
+  closeDayMetricsMenu();
+});
+
+function nudgeDayPicker(deltaDays) {
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const cur = ($('dayPicker') && $('dayPicker').value) || todayStr;
+  const base = new Date(`${cur}T12:00:00Z`);
+  base.setUTCDate(base.getUTCDate() + deltaDays);
+  const nextStr = base.toISOString().slice(0, 10);
+  if (nextStr > todayStr) return;
+  setDayPickerValue(nextStr);
+  onDayPickerChange(nextStr);
 }
 
 function toggleTempSeries(key) {
@@ -1456,13 +2013,68 @@ function onTempInvModeChange(val) {
   renderTempHistoryChart();
 }
 
+function updateTempSliderUi(totalItems) {
+  const n = Math.max(0, totalItems || 0);
+  const win = Math.max(1, Math.min(30, tempWindowDays));
+  if ($('tempScaleSlider')) $('tempScaleSlider').value = String(win);
+  if ($('tempScaleLabel')) $('tempScaleLabel').textContent = `${win}d`;
+  const isFull = n <= win;
+  const maxEnd = Math.max(0, n - 1);
+  const minEnd = Math.min(maxEnd, Math.max(0, win - 1));
+  if (tempPanEndIdx === null || tempPanEndIdx > maxEnd) tempPanEndIdx = maxEnd;
+  if (tempPanEndIdx < minEnd) tempPanEndIdx = minEnd;
+  const panWrap = $('tempPanWrap');
+  if (panWrap) panWrap.classList.toggle('pan-inactive', isFull);
+  if ($('tempPanSlider')) {
+    $('tempPanSlider').disabled = isFull;
+    $('tempPanSlider').min = String(minEnd);
+    $('tempPanSlider').max = String(Math.max(minEnd, maxEnd));
+    $('tempPanSlider').value = String(tempPanEndIdx);
+  }
+  const startIdx = Math.max(0, tempPanEndIdx - win + 1);
+  const all = currentHistoryItems || [];
+  if ($('tempPanLabel')) {
+    if (isFull || !all.length) {
+      $('tempPanLabel').textContent = `Full ${n || win}d`;
+    } else {
+      const sLbl = (all[startIdx] && all[startIdx].label) ? String(all[startIdx].label).slice(5) : '';
+      const eLbl = (all[tempPanEndIdx] && all[tempPanEndIdx].label) ? String(all[tempPanEndIdx].label).slice(5) : '';
+      $('tempPanLabel').textContent = `${sLbl} → ${eLbl}`;
+    }
+  }
+}
+
+function onTempScaleSlide(val) {
+  tempWindowDays = Math.max(1, Math.min(30, parseInt(val, 10) || 30));
+  localStorage.setItem('openicm_temp_window_days', String(tempWindowDays));
+  renderTempHistoryChart();
+}
+
+function onTempPanSlide(val) {
+  tempPanEndIdx = parseInt(val, 10);
+  renderTempHistoryChart();
+}
+
+function nudgeTempPan(delta) {
+  const n = (currentHistoryItems || []).length;
+  const cur = tempPanEndIdx === null ? Math.max(0, n - 1) : tempPanEndIdx;
+  tempPanEndIdx = cur + delta;
+  renderTempHistoryChart();
+}
+
 function renderTempHistoryChart() {
   const canvas = $('tempHistoryChart');
   if (!canvas) return;
   const th = getChartTheme();
   const isLine = currentHistoryChartType === 'line' || currentHistoryChartType === 'area' || true;
   const fill = currentHistoryChartType === 'area';
-  const items = currentHistoryItems || [];
+  const allItems = currentHistoryItems || [];
+  updateTempSliderUi(allItems.length);
+  const win = Math.max(1, Math.min(30, tempWindowDays));
+  const endIdx = tempPanEndIdx === null ? Math.max(0, allItems.length - 1) : Math.min(allItems.length - 1, tempPanEndIdx);
+  const startIdx = Math.max(0, endIdx - win + 1);
+  const items = allItems.length ? allItems.slice(startIdx, endIdx + 1) : [];
+  const ptRad = (arr) => arr.filter(v => v != null).length <= 2 ? 5 : 2;
 
   // Populate dynamic per-inverter dropdown options from configured fleet / history data
   const sel = $('tempInvMode');
@@ -1579,15 +2191,16 @@ function renderTempHistoryChart() {
   }
 
   if (tempToggles.batt) {
+    const battArr = items.map(it => it.max_batt_temp != null ? Number(toDisplayTemp(it.max_batt_temp).toFixed(1)) : null);
     datasets.push({
       label: `Battery Temp (${tempUnitLabel()})`,
-      data: items.map(it => it.max_batt_temp != null ? Number(toDisplayTemp(it.max_batt_temp).toFixed(1)) : null),
+      data: battArr,
       borderColor: '#10b981',
       backgroundColor: fill ? 'rgba(16,185,129,0.16)' : '#10b981',
       fill,
       tension: 0.25,
       spanGaps: true,
-      pointRadius: 2,
+      pointRadius: ptRad(battArr),
     });
   }
 
@@ -1685,7 +2298,7 @@ function renderHistoryChart() {
       onClick: (evt, elems) => {
         if (elems.length > 0 && currentHistoryPeriod === 'daily') {
           const label = currentHistoryItems[elems[0].index].label;
-          $('dayPicker').value = label;
+          setDayPickerValue(label);
           loadDayDetail(label);
         }
       },
@@ -1734,13 +2347,32 @@ async function loadHistory(period = 'daily', days = 30, startDate = null, endDat
     currentHistoryItems = res.items || [];
     currentHistoryRange = { start: res.start_date || '', end: res.end_date || '' };
     const t = res.totals || {};
-    $('histTotGrid').textContent = `${t.grid_kwh || 0} kWh`;
-    $('histTotLoad').textContent = `${t.load_kwh || 0} kWh`;
-    $('histTotPv').textContent = `${t.pv_kwh || 0} kWh`;
-    $('histTotChg').textContent = `${t.battery_charge_kwh || 0} kWh`;
-    $('histTotDis').textContent = `${t.battery_discharge_kwh || 0} kWh`;
+    const setHistTile = (id, val) => {
+      const k = Number(val || 0);
+      if ($(id)) $(id).textContent = `${k.toFixed(1)} kWh`;
+      if ($(`${id}Ah`)) $(`${id}Ah`).textContent = `(${Math.round(kwhToAh(k))} Ah)`;
+    };
+    setHistTile('histTotGrid', t.grid_kwh);
+    setHistTile('histTotLoad', t.load_kwh);
+    setHistTile('histTotPv', t.pv_kwh);
+    setHistTile('histTotChg', t.battery_charge_kwh);
+    setHistTile('histTotDis', t.battery_discharge_kwh);
+    if ($('histSelfSuffPill')) {
+      const totLoad = Number(t.load_kwh || 0);
+      const totGrid = Number(t.grid_kwh || 0);
+      const totPv = Number(t.pv_kwh || 0);
+      const offGridPct = totLoad > 0.1 ? Math.max(0, Math.min(100, Math.round((1 - (totGrid / totLoad)) * 100))) : 0;
+      const numDays = Math.max(1, currentHistoryItems.length);
+      const avgPv = (period === 'daily') ? ` · Avg ${(totPv / numDays).toFixed(1)} kWh/d Solar` : '';
+      $('histSelfSuffPill').textContent = `${offGridPct}% Off-Grid${avgPv}`;
+    }
+    tempPanEndIdx = null;
 
     const b = res.bounds || {};
+    if (b.min_date && b.min_date.length >= 4) {
+      const y = parseInt(b.min_date.slice(0, 4), 10);
+      if (y >= 2015) historyMinYear = y;
+    }
     $('histRangeNote').textContent = b.count
       ? `Showing ${res.start_date} to ${res.end_date} (${b.count} total days in database: ${b.min_date} → ${b.max_date}). Tap any daily bar for 24h breakdown.`
       : 'No historical data yet. Import ICMSolar.db in Settings or let OpenICM record live data.';
@@ -1750,7 +2382,7 @@ async function loadHistory(period = 'daily', days = 30, startDate = null, endDat
 
     if (!skipAutoDay && period === 'daily' && currentHistoryItems.length > 0) {
       const latestDay = currentHistoryItems[currentHistoryItems.length - 1].label;
-      $('dayPicker').value = latestDay;
+      setDayPickerValue(latestDay);
       loadDayDetail(latestDay);
     }
   } catch (e) { showToast(e.message, true); }
@@ -1802,18 +2434,10 @@ function nudgeDayStart(delta) {
 function renderDayDetailChart() {
   if (!cachedDayDetail) return;
   updateDaySliderUi();
+  syncDayMetricsUi();
   const hrs = cachedDayDetail.hourly || [];
   const startH = dayStartHour;
   const endH = Math.min(24, dayStartHour + dayWindowHours);
-
-  // When zoomed in (< 24h) and high-res trend_samples exist for that window, plot minute-level Watts
-  // so zooming down to 1h behaves just like the Live Power Flow chart on the front dashboard!
-  const windowTrends = (dayWindowHours < 24 && cachedDayTrends.length)
-    ? cachedDayTrends.filter(t => {
-        const hh = parseInt(String(t.ts || '').slice(11, 13), 10);
-        return !Number.isNaN(hh) && hh >= startH && hh < endH;
-      })
-    : [];
 
   const th = getChartTheme();
   const isLine = currentHistoryChartType === 'line' || currentHistoryChartType === 'area';
@@ -1822,93 +2446,97 @@ function renderDayDetailChart() {
   const canvas = $('dayHourlyChart');
   if (!canvas) return;
 
-  // If user selected Battery Volts / Amps / SOC on 24h breakdown, plot from trend_samples in the window!
-  if (currentDayMetric !== 'power') {
-    const tList = (cachedDayTrends || []).filter(t => {
-      const hh = parseInt(String(t.ts || '').slice(11, 13), 10);
-      return !Number.isNaN(hh) && hh >= startH && hh < endH;
+  const sel = currentDayMetrics || [];
+  const powerKeys = ['pv', 'batt_w', 'grid_w', 'load_w'];
+  const auxKeys = ['batt_soc', 'batt_v', 'batt_a', 'grid_v', 'grid_a', 'pv_v', 'pv_a', 'inv_temp'];
+  const hasPower = sel.some(k => powerKeys.includes(k));
+  const hasAux = sel.some(k => auxKeys.includes(k));
+
+  // Filter minute-level trend_samples in the active scan window
+  const tList = (cachedDayTrends || []).filter(t => {
+    const hh = parseInt(String(t.ts || '').slice(11, 13), 10);
+    return !Number.isNaN(hh) && hh >= startH && hh < endH;
+  });
+
+  // Use minute-level trends whenever electrical/temp metrics are ticked OR user zoomed < 24h
+  if ((hasAux || dayWindowHours < 24) && tList.length >= 2) {
+    const datasets = [];
+    const mkLine = (label, data, color, yAxisID = 'y', dashed = false) => ({
+      label,
+      data,
+      borderColor: color,
+      backgroundColor: `${color}24`,
+      fill: yAxisID === 'y' ? fill : false,
+      tension: 0.25,
+      pointRadius: 0,
+      yAxisID,
+      borderDash: dashed ? [5, 4] : [],
     });
-    const mMap = {
-      batt_v: { label: 'Battery Voltage (V)', key: 'battery_v', color: '#10b981' },
-      batt_a: { label: 'Battery Current (A)', key: 'battery_a', color: '#0284c7' },
-      batt_soc: { label: 'Battery SOC (%)', key: 'battery_soc', color: '#f59e0b' },
+    if (sel.includes('pv')) datasets.push(mkLine('Solar PV (W)', tList.map(t => Math.round(t.pv_w || 0)), '#f59e0b', 'y'));
+    if (sel.includes('batt_w')) datasets.push(mkLine('Battery (W)', tList.map(t => Math.round(t.battery_w || 0)), '#10b981', 'y'));
+    if (sel.includes('grid_w')) datasets.push(mkLine('Grid (W)', tList.map(t => Math.round(t.grid_w || 0)), '#ef4444', 'y'));
+    if (sel.includes('load_w')) datasets.push(mkLine('Home Load (W)', tList.map(t => Math.round(t.load_w || 0)), th.loadColor, 'y'));
+
+    const auxAxis = hasPower ? 'y1' : 'y';
+    if (sel.includes('batt_soc')) datasets.push(mkLine('Battery SOC (%)', tList.map(t => Number(t.battery_soc || 0)), '#eab308', auxAxis, hasPower));
+    if (sel.includes('batt_v')) datasets.push(mkLine('Battery Volts (V)', tList.map(t => Number(t.battery_v || 0)), '#059669', auxAxis, hasPower));
+    if (sel.includes('batt_a')) datasets.push(mkLine('Battery Amps (A)', tList.map(t => Number(t.battery_a || 0)), '#0284c7', auxAxis, hasPower));
+    if (sel.includes('grid_v')) datasets.push(mkLine('Grid Volts (V)', tList.map(t => t.grid_v != null ? Number(t.grid_v) : null), '#e11d48', auxAxis, hasPower));
+    if (sel.includes('grid_a')) datasets.push(mkLine('Grid Amps (A)', tList.map(t => {
+      const gv = Number(t.grid_v || 0);
+      const gw = Number(t.grid_w || 0);
+      return gv > 10 ? +(gw / gv).toFixed(1) : +(gw / 230).toFixed(1);
+    }), '#dc2626', auxAxis, hasPower));
+    if (sel.includes('pv_v')) datasets.push(mkLine('Solar Volts (V)', tList.map(t => t.pv_v != null ? Number(t.pv_v) : null), '#d97706', auxAxis, hasPower));
+    if (sel.includes('pv_a')) datasets.push(mkLine('Solar Amps (A)', tList.map(t => t.pv_a != null ? Number(t.pv_a) : null), '#fb923c', auxAxis, hasPower));
+    if (sel.includes('inv_temp')) datasets.push(mkLine(`Inverter Temp (${tempUnitLabel()})`, tList.map(t => t.inv_temp != null ? Number(toDisplayTemp(t.inv_temp).toFixed(1)) : null), '#ea580c', auxAxis, hasPower));
+
+    const scales = {
+      x: { ticks: { color: th.tick, maxTicksLimit: 12 }, grid: { display: false } },
+      y: { type: 'linear', position: 'left', ticks: { color: th.tick }, grid: { color: th.grid } },
     };
-    const cfg = mMap[currentDayMetric] || mMap.batt_v;
+    if (hasPower && hasAux) {
+      scales.y1 = { type: 'linear', position: 'right', ticks: { color: th.tick }, grid: { drawOnChartArea: false } };
+    }
     dayHourlyChart = createChartSafe('dayHourlyChart', {
       type: 'line',
       data: {
         labels: tList.map(t => String(t.ts || '').slice(11, 16)),
-        datasets: [{
-          label: cfg.label,
-          data: tList.map(t => Number(t[cfg.key] || 0)),
-          borderColor: cfg.color,
-          backgroundColor: `${cfg.color}28`,
-          fill: currentHistoryChartType === 'area',
-          tension: 0.25,
-          pointRadius: 0,
-        }],
+        datasets,
       },
       options: {
         responsive: true,
         maintainAspectRatio: false,
         interaction: { mode: 'index', intersect: false },
         plugins: { legend: { labels: { color: th.text } } },
-        scales: {
-          x: { ticks: { color: th.tick, maxTicksLimit: 12 }, grid: { display: false } },
-          y: { ticks: { color: th.tick }, grid: { color: th.grid } },
-        },
+        scales,
       },
     });
     return;
   }
 
-  if (windowTrends.length >= 2) {
-    const useLine = isLine || windowTrends.length > 30;
-    const mkW = (label, data, color, fillColor) => ({
-      label,
-      data,
-      borderColor: color,
-      backgroundColor: useLine ? fillColor : color,
-      fill: useLine ? fill : false,
-      tension: 0.25,
-      pointRadius: 0,
-    });
-    dayHourlyChart = createChartSafe('dayHourlyChart', {
-      type: useLine ? 'line' : 'bar',
-      data: {
-        labels: windowTrends.map(t => String(t.ts || '').slice(11, 16)),
-        datasets: [
-          mkW('Solar PV (W)', windowTrends.map(t => Math.round(t.pv_w || 0)), '#f59e0b', 'rgba(245, 158, 11, 0.18)'),
-          mkW('Battery (W)', windowTrends.map(t => Math.round(t.battery_w || 0)), '#10b981', 'rgba(16, 185, 129, 0.18)'),
-          mkW('Grid (W)', windowTrends.map(t => Math.round(t.grid_w || 0)), '#ef4444', 'rgba(239, 68, 68, 0.18)'),
-          mkW('Home Load (W)', windowTrends.map(t => Math.round(t.load_w || 0)), th.loadColor, 'rgba(124, 58, 237, 0.16)'),
-        ],
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        interaction: { mode: 'index', intersect: false },
-        plugins: { legend: { labels: { color: th.text } } },
-        scales: {
-          x: { stacked: !useLine && isStacked, ticks: { color: th.tick, maxTicksLimit: 12 }, grid: { display: false } },
-          y: { stacked: !useLine && isStacked, ticks: { color: th.tick }, grid: { color: th.grid } },
-        },
-      },
-    });
-    return;
-  }
-
+  // Full 24h Power/Energy view from hourly_totals (filtered to ticked power metrics!)
   const slicedHrs = hrs.filter(h => h.hour >= startH && h.hour < endH);
+  const mkE = (label, data, color, fillColor) => ({
+    label,
+    data,
+    borderColor: color,
+    backgroundColor: isLine ? fillColor : color,
+    fill,
+    tension: 0.25,
+    pointRadius: isLine ? 2 : 0,
+  });
+  const hourlyDatasets = [];
+  if (sel.includes('pv')) hourlyDatasets.push(mkE('Solar PV (kWh)', slicedHrs.map(h => +(h.pv_kwh || 0).toFixed(2)), '#f59e0b', 'rgba(245, 158, 11, 0.18)'));
+  if (sel.includes('batt_w')) hourlyDatasets.push(mkE('Batt Chg (kWh)', slicedHrs.map(h => +(h.charge_kwh || 0).toFixed(2)), '#10b981', 'rgba(16, 185, 129, 0.18)'));
+  if (sel.includes('grid_w')) hourlyDatasets.push(mkE('Grid (kWh)', slicedHrs.map(h => +(h.grid_kwh || 0).toFixed(2)), '#ef4444', 'rgba(239, 68, 68, 0.18)'));
+  if (sel.includes('load_w')) hourlyDatasets.push(mkE('Home Load (kWh)', slicedHrs.map(h => +(h.load_kwh || 0).toFixed(2)), th.loadColor, 'rgba(124, 58, 237, 0.16)'));
+
   dayHourlyChart = createChartSafe('dayHourlyChart', {
     type: isLine ? 'line' : 'bar',
     data: {
       labels: slicedHrs.map(h => `${String(h.hour).padStart(2, '0')}:00`),
-      datasets: buildEnergyDatasets(
-        slicedHrs.map(h => +(h.pv_kwh || 0).toFixed(2)),
-        slicedHrs.map(h => +(h.charge_kwh || 0).toFixed(2)),
-        slicedHrs.map(h => +(h.grid_kwh || 0).toFixed(2)),
-        slicedHrs.map(h => +(h.load_kwh || 0).toFixed(2)),
-      ),
+      datasets: hourlyDatasets,
     },
     options: {
       responsive: true,
@@ -1941,11 +2569,16 @@ async function loadDayDetail(dateStr) {
     const dayPv = d ? Number(d.pv_kwh || 0) : sumH('pv_kwh');
     const dayChg = d ? Number(d.battery_charge_kwh || 0) : sumH('charge_kwh');
     const dayDis = d ? Number(d.battery_discharge_kwh || 0) : sumH('discharge_kwh');
-    if ($('dayTotGrid')) $('dayTotGrid').textContent = `${dayGrid.toFixed(2)} kWh`;
-    if ($('dayTotLoad')) $('dayTotLoad').textContent = `${dayLoad.toFixed(2)} kWh`;
-    if ($('dayTotPv')) $('dayTotPv').textContent = `${dayPv.toFixed(2)} kWh`;
-    if ($('dayTotChg')) $('dayTotChg').textContent = `${dayChg.toFixed(2)} kWh`;
-    if ($('dayTotDis')) $('dayTotDis').textContent = `${dayDis.toFixed(2)} kWh`;
+    const setDayTile = (id, val) => {
+      const k = Number(val || 0);
+      if ($(id)) $(id).textContent = `${k.toFixed(2)} kWh`;
+      if ($(`${id}Ah`)) $(`${id}Ah`).textContent = `(${Math.round(kwhToAh(k))} Ah)`;
+    };
+    setDayTile('dayTotGrid', dayGrid);
+    setDayTile('dayTotLoad', dayLoad);
+    setDayTile('dayTotPv', dayPv);
+    setDayTile('dayTotChg', dayChg);
+    setDayTile('dayTotDis', dayDis);
 
     if (d) {
       const parts = [
@@ -2212,7 +2845,7 @@ function renderSocMethodStatus(info) {
   }
   if ($('socLearnedCapVal')) {
     const learned = Number(info.learned_capacity_ah || 0);
-    $('socLearnedCapVal').textContent = learned >= 20 ? `${learned.toFixed(1)} Ah` : 'Learning...';
+    $('socLearnedCapVal').textContent = learned >= 20 ? fmtAhKwh(learned, 1) : 'Learning...';
   }
   if ($('socStatTracked')) {
     const estTag = info.capacity_is_estimated ? ' (Auto/Est)' : '';
@@ -2350,6 +2983,7 @@ async function loadSettings() {
     tempUnit = String(sys.temp_unit || localStorage.getItem('openicm_temp_unit') || 'C').toUpperCase() === 'F' ? 'F' : 'C';
     localStorage.setItem('openicm_temp_unit', tempUnit);
     if ($('setTempUnit')) $('setTempUnit').value = tempUnit;
+    if ($('setTrendRetention')) $('setTrendRetention').value = String(sys.trend_retention_days || 0);
     if ($('uiReducedMotion')) $('uiReducedMotion').checked = localStorage.getItem('openicm_reduced_motion') === '1';
     if ($('uiForceScrollDock')) $('uiForceScrollDock').checked = localStorage.getItem('openicm_force_scroll') === '1';
     const hw = s.hardware || {};
@@ -2411,7 +3045,155 @@ async function loadSettings() {
     loadPiMigrationStatus();
     loadUpdateStatus();
     loadGithubUpdateStatus();
+    loadTailscaleStatus();
   } catch (e) { console.error(e); }
+}
+
+let _tsPollTimer = null;
+let _lastTailscaleUrl = '';
+
+function openTailscaleCard() {
+  if (currentUser && currentUser.role === 'viewer') {
+    showToast('Please ask the system administrator to renew or disable Tailscale key expiry in Tailscale Admin.');
+    return;
+  }
+  switchTab('settings');
+  setTimeout(() => {
+    const el = $('tailscaleCard');
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, 80);
+}
+
+async function loadTailscaleStatus() {
+  const pill = $('tsStatusPill');
+  const txt = $('tsStatusText');
+  const expEl = $('tsExpiryText');
+  const urlBox = $('tsRemoteUrlBox');
+  const urlLink = $('tsRemoteUrlLink');
+  const btnInst = $('btnTsInstall');
+  const btnConn = $('btnTsConnect');
+  const btnDisc = $('btnTsDisconnect');
+  const linkBox = $('tsAuthLinkBox');
+  if (!pill || !txt) return;
+  try {
+    const st = await api('/api/system/tailscale/status');
+    if (st.connected && _tsPollTimer) {
+      clearInterval(_tsPollTimer);
+      _tsPollTimer = null;
+    }
+    if (!st.installed) {
+      pill.textContent = 'Not Installed';
+      txt.textContent = st.is_linux === false
+        ? 'Tailscale management is available on Linux / Raspberry Pi installations.'
+        : 'Tailscale is not installed on this machine yet. Click Install Tailscale below (takes ~30–60s).';
+      if (btnInst) btnInst.classList.toggle('hidden', st.is_linux === false);
+      if (btnConn) btnConn.classList.add('hidden');
+      if (btnDisc) btnDisc.classList.add('hidden');
+      if (urlBox) urlBox.classList.add('hidden');
+      if (expEl) expEl.classList.add('hidden');
+      if (linkBox) linkBox.classList.add('hidden');
+    } else if (st.connected) {
+      pill.textContent = 'Connected';
+      const ipStr = (st.ips && st.ips.length) ? st.ips[0] : (st.ip || '');
+      const hostStr = st.hostname || ipStr;
+      _lastTailscaleUrl = `http://${ipStr || hostStr}:8080`;
+      txt.textContent = `✓ Remote access active (${hostStr}${ipStr && hostStr !== ipStr ? ' · ' + ipStr : ''}). Open your private link from any device running the Tailscale app.`;
+      if (urlBox && urlLink) {
+        urlLink.href = _lastTailscaleUrl;
+        urlLink.textContent = _lastTailscaleUrl;
+        urlBox.classList.remove('hidden');
+      }
+      if (expEl) {
+        if (st.key_expiry_disabled) {
+          expEl.textContent = '✓ Key expiry disabled — this device will stay connected permanently.';
+        } else if (st.days_until_expiry != null) {
+          const d = Number(st.days_until_expiry);
+          expEl.innerHTML = `⏱ Key expires in <strong>${d} day${d === 1 ? '' : 's'}</strong>${st.key_expiry_date ? ' (' + st.key_expiry_date + ')' : ''}. Tip for unattended/overseas Pis: open <a href="https://login.tailscale.com/admin/machines" target="_blank" rel="noopener noreferrer">Tailscale Admin</a> → <code>···</code> → <strong>Disable key expiry</strong>.`;
+        } else {
+          expEl.textContent = 'Tip: Disable key expiry in Tailscale Admin so remote access never expires after 180 days.';
+        }
+        expEl.classList.remove('hidden');
+      }
+      if (linkBox) linkBox.classList.add('hidden');
+      if (btnInst) btnInst.classList.add('hidden');
+      if (btnConn) btnConn.classList.add('hidden');
+      if (btnDisc) btnDisc.classList.remove('hidden');
+    } else {
+      pill.textContent = st.backend_state || 'Not Connected';
+      txt.textContent = 'Tailscale is installed and ready. Click Connect to Tailscale to sign in with your free Tailscale account.';
+      if (urlBox) urlBox.classList.add('hidden');
+      if (expEl) expEl.classList.add('hidden');
+      if (btnInst) btnInst.classList.add('hidden');
+      if (btnConn) btnConn.classList.remove('hidden');
+      if (btnDisc) btnDisc.classList.add('hidden');
+    }
+  } catch (e) {
+    pill.textContent = 'Unavailable';
+    txt.textContent = `Tailscale check skipped: ${e.message}`;
+  }
+}
+
+function copyTailscaleUrl() {
+  if (!_lastTailscaleUrl) return;
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(_lastTailscaleUrl).then(() => showToast('Remote URL copied to clipboard!')).catch(() => showToast(_lastTailscaleUrl));
+  } else {
+    showToast(_lastTailscaleUrl);
+  }
+}
+
+async function installTailscale() {
+  const txt = $('tsStatusText');
+  if (txt) txt.textContent = 'Installing Tailscale (this takes 30–60 seconds on a Raspberry Pi)...';
+  try {
+    const res = await api('/api/system/tailscale/install', { method: 'POST' });
+    showToast(res.message || 'Tailscale installed!');
+    loadTailscaleStatus();
+  } catch (e) {
+    if (txt) txt.textContent = `✗ ${e.message}`;
+    showToast(e.message, true);
+  }
+}
+
+async function connectTailscale() {
+  const txt = $('tsStatusText');
+  const linkBox = $('tsAuthLinkBox');
+  if (txt) txt.textContent = 'Requesting Tailscale login link...';
+  try {
+    const res = await api('/api/system/tailscale/up', { method: 'POST' });
+    if (res.auth_url && linkBox) {
+      linkBox.innerHTML = `Sign in on any phone or PC to authorise this OpenICM device:<br><a href="${res.auth_url}" target="_blank" rel="noopener noreferrer" style="color:var(--accent);font-weight:700;word-break:break-all">${res.auth_url}</a>`;
+      linkBox.classList.remove('hidden');
+      if (txt) txt.textContent = 'Waiting for Tailscale authorisation (auto-checking every 3 seconds)...';
+      if (_tsPollTimer) clearInterval(_tsPollTimer);
+      let tries = 0;
+      _tsPollTimer = setInterval(() => {
+        tries += 1;
+        loadTailscaleStatus();
+        if (tries >= 40 && _tsPollTimer) {
+          clearInterval(_tsPollTimer);
+          _tsPollTimer = null;
+        }
+      }, 3000);
+    } else {
+      showToast('Tailscale connected!');
+      loadTailscaleStatus();
+    }
+  } catch (e) {
+    if (txt) txt.textContent = `✗ ${e.message}`;
+    showToast(e.message, true);
+  }
+}
+
+async function disconnectTailscale() {
+  if (!confirm('Disconnect Tailscale remote access on this device?')) return;
+  try {
+    await api('/api/system/tailscale/down', { method: 'POST' });
+    showToast('Tailscale disconnected');
+    loadTailscaleStatus();
+  } catch (e) {
+    showToast(e.message, true);
+  }
 }
 
 async function loadUpdateStatus() {
@@ -2662,6 +3444,7 @@ async function saveHardwareSettings() {
         system: {
           site_name: $('setSiteName').value.trim(),
           timezone: $('setTimezone') ? $('setTimezone').value : 'auto',
+          trend_retention_days: $('setTrendRetention') ? (parseInt($('setTrendRetention').value, 10) || 0) : 0,
         },
         hardware: {
           driver: $('setDriver').value,
@@ -2854,26 +3637,33 @@ async function scanBleBmsDevices() {
       return;
     }
     const driverLabels = { jk_ble: 'JK BMS (BLE)', daly_ble: 'Daly BMS (BLE)', jbd_ble: 'JBD / Overkill / LiTime (BLE)' };
-    box.innerHTML = `
-      <div class="muted" style="margin-bottom:6px;font-size:0.84rem;">Found ${devs.length} Bluetooth device(s) — sorted by strongest signal first (closest devices at the top):</div>
-      ${devs.map((d) => {
-        const safeName = String(d.name || 'Unnamed BLE').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-        const safeAddr = String(d.address || '').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-        const drv = d.suggested_driver || 'jk_ble';
-        const isBms = !!(d.is_likely_bms || d.likely_bms);
-        const badge = isBms
-          ? `<span class="pill" style="background:rgba(16,185,129,0.16);color:#059669;">${driverLabels[drv] || drv}</span>`
-          : '<span class="pill">BLE Device</span>';
-        return `
-          <div class="ble-scan-item">
-            <div>
-              <strong>${safeName}</strong> ${badge}
-              <div class="muted" style="font-size:0.8rem;">MAC: <code>${safeAddr}</code>${d.rssi != null ? ` · Signal: ${d.rssi} dBm` : ''}</div>
-            </div>
-            <button type="button" class="btn btn-sm btn-primary" onclick="addScannedBlePack('${safeAddr}', '${safeName}', '${drv}')">+ Add Pack</button>
+    const energyDevs = devs.filter(d => !!(d.is_likely_bms || d.likely_bms));
+    const otherDevs = devs.filter(d => !(d.is_likely_bms || d.likely_bms));
+    const renderBleRow = (d, isBms) => {
+      const safeName = String(d.name || 'Unnamed BLE').replace(/</g, '&lt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+      const safeAddr = String(d.address || '').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+      const drv = d.suggested_driver || 'jk_ble';
+      const badge = isBms
+        ? `<span class="pill" style="background:rgba(16,185,129,0.16);color:#059669;">${driverLabels[drv] || drv}</span>`
+        : '<span class="pill">Other BLE</span>';
+      return `
+        <div class="ble-scan-item">
+          <div>
+            <strong>${safeName}</strong> ${badge}
+            <div class="muted" style="font-size:0.8rem;">MAC: <code>${safeAddr}</code>${d.rssi != null ? ` · Signal: ${d.rssi} dBm` : ''}</div>
           </div>
-        `;
-      }).join('')}
+          <button type="button" class="btn btn-sm ${isBms ? 'btn-primary' : 'btn-secondary'}" onclick="addScannedBlePack('${safeAddr}', '${safeName}', '${drv}')">+ Add Pack</button>
+        </div>
+      `;
+    };
+    box.innerHTML = `
+      <div class="muted" style="margin-bottom:6px;font-size:0.84rem;">Found ${devs.length} Bluetooth device(s) — sorted by strongest signal first:</div>
+      <div class="ble-section-hdr">🔋 Likely Home Energy / Battery Devices (${energyDevs.length})</div>
+      ${energyDevs.length ? energyDevs.map(d => renderBleRow(d, true)).join('') : '<div class="muted" style="font-size:0.84rem;margin-bottom:8px;">No recognised battery BMS detected yet — check Other Devices below if your BMS uses an unnamed dongle.</div>'}
+      ${otherDevs.length ? `
+        <div class="ble-section-hdr">📡 Other Bluetooth Devices (${otherDevs.length})</div>
+        <div class="ble-other-group">${otherDevs.map(d => renderBleRow(d, false)).join('')}</div>
+      ` : ''}
     `;
   } catch (e) {
     clearInterval(_bleScanTimer);
@@ -3286,6 +4076,8 @@ function applyModelCapabilitiesToUi(spec) {
   const toggle = (id, show) => { if ($(id)) $(id).classList.toggle('hidden', !show); };
   toggle('featDualOutputPanel', !!f.dual_ac_output);
   toggle('featDualInputPanel', !!f.dual_ac_input);
+  if ($('pfAuxModeSelect')) $('pfAuxModeSelect').value = pfAuxDisplayMode;
+  if ($('pfGenModeSelect')) $('pfGenModeSelect').value = pfGenDisplayMode;
   toggle('featCutoffRangePanel', !!(f.low_dc_cutoff || f.ac_input_range));
   toggle('featEqualizationPanel', !!f.battery_equalization);
   toggle('featDeviceTogglesPanel', !!(f.qflag_controls || f.rgb_led_ring));
@@ -3377,7 +4169,7 @@ function applyUserRoleUi() {
       btn.classList.add('hidden');
     }
   }
-  if (role === 'viewer' && activeTab !== 'dashboard') {
+  if (role === 'viewer' && !VIEWER_ALLOWED_TABS.includes(activeTab)) {
     activeTab = 'dashboard';
     document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p.id === 'tab-dashboard'));
   }
@@ -3635,34 +4427,43 @@ async function openKpiStats(kind) {
   if (kind === 'pv') {
     const pvMaxW = invs.filter(i => i.connected).reduce((sum, i) => sum + (i.max_pv_w || 11000), 0) || 11000;
     const peakTodayW = Math.max(Number(today.max_pv_w || 0), Number(tel.total_pv_w || 0));
-    const perInvHtml = invs.map(i => `
+    const perTodayPv = stats.per_inv_today_pv_kwh || {};
+    const per30dPv = stats.per_inv_30d_pv_kwh || {};
+    const perInvHtml = invs.map(i => {
+      const k = String(i.inverter_id);
+      const tKwh = Number(perTodayPv[k] || 0);
+      const mKwh = Number(per30dPv[k] || 0);
+      return `
       <div class="kpi-stat-section">
         <h4>${i.name} ${i.connected ? '' : '(Offline)'}</h4>
         <div class="kpi-stats-grid">
           ${_statRow('Total PV', `${Math.round(i.total_pv_watts || 0)} W`)}
+          ${_statRow('Today Solar', fmtKwhAh(tKwh, 2))}
+          ${_statRow('30-Day Running Total', fmtKwhAh(mKwh, 1))}
           ${_statRow('MPPT 1', `${Number(i.pv1_voltage || 0).toFixed(1)} V · ${Number(i.pv1_current || 0).toFixed(1)} A · ${Math.round(i.pv1_watts || 0)} W`)}
           ${_statRow('MPPT 2', `${Number(i.pv2_voltage || 0).toFixed(1)} V · ${Number(i.pv2_current || 0).toFixed(1)} A · ${Math.round(i.pv2_watts || 0)} W`)}
           ${_statRow('Rated PV Max', `${((i.max_pv_w || 11000) / 1000).toFixed(1)} kW`)}
         </div>
       </div>
-    `).join('');
+    `;
+    }).join('');
     body.innerHTML = `
       <div class="kpi-stat-section">
         <h4>Live &amp; Today (${today.record_date || 'Today'})</h4>
         <div class="kpi-stats-grid">
           ${_statRow('Live Solar PV', `${Math.round(tel.total_pv_w || 0)} W (${((Number(tel.total_pv_w || 0) / pvMaxW) * 100).toFixed(1)}%)`)}
           ${_statRow('Combined Rated Max', `${(pvMaxW / 1000).toFixed(1)} kW`)}
-          ${_statRow('Today Cumulative', `${Number(today.pv_kwh || 0).toFixed(2)} kWh`)}
+          ${_statRow('Today Cumulative', fmtKwhAh(today.pv_kwh, 2))}
           ${_statRow('Peak Solar Today', `${Math.round(peakTodayW)} W (${(peakTodayW / 1000).toFixed(2)} kW)`)}
         </div>
       </div>
       <div class="kpi-stat-section">
         <h4>30-Day &amp; All-Time Records (${all.days || 0} logged days${all.first_date ? ' since ' + all.first_date : ''})</h4>
         <div class="kpi-stats-grid">
-          ${_statRow('Last 30 Days Solar', `${Number(d30.pv_kwh || 0).toFixed(1)} kWh`)}
-          ${_statRow('All-Time Solar Total', `${Number(all.pv_kwh || 0).toFixed(1)} kWh`)}
+          ${_statRow('Last 30 Days Solar', fmtKwhAh(d30.pv_kwh, 1))}
+          ${_statRow('All-Time Solar Total', fmtKwhAh(all.pv_kwh, 1))}
           ${_statRow('All-Time Peak Power', `${Math.round(rec.peak_pv_w || 0)} W (${rec.peak_pv_date || '--'})`)}
-          ${_statRow('Best Solar Day', `${Number(rec.best_pv_kwh || 0).toFixed(2)} kWh (${rec.best_pv_date || '--'})`)}
+          ${_statRow('Best Solar Day', `${fmtKwhAh(rec.best_pv_kwh, 2)} (${rec.best_pv_date || '--'})`)}
         </div>
       </div>
       ${perInvHtml}
@@ -3675,7 +4476,7 @@ async function openKpiStats(kind) {
         <h4>BMS Bank (${bank.connected_count || 0} / ${bank.total_packs || 0} Online)</h4>
         <div class="kpi-stats-grid">
           ${_statRow('Weighted Bank SOC', `${Number(bank.weighted_soc || 0).toFixed(1)}%`)}
-          ${_statRow('Remaining / Capacity', `${Number(bank.total_remaining_ah || 0).toFixed(1)} / ${Number(bank.total_capacity_ah || 0).toFixed(0)} Ah`)}
+          ${_statRow('Remaining / Capacity', `${Number(bank.total_remaining_ah || 0).toFixed(1)} / ${Number(bank.total_capacity_ah || 0).toFixed(0)} Ah (${ahToKwh(bank.total_remaining_ah).toFixed(1)} / ${ahToKwh(bank.total_capacity_ah).toFixed(1)} kWh)`)}
           ${_statRow('Worst Cell Spread', `${Number(bank.max_cell_delta_mv || 0).toFixed(1)} mV`)}
           ${_statRow('Min / Max Cell V', `${Number(bank.worst_min_cell_v || 0).toFixed(3)} V / ${Number(bank.worst_max_cell_v || 0).toFixed(3)} V`)}
         </div>
@@ -3688,8 +4489,8 @@ async function openKpiStats(kind) {
           ${_statRow('Battery SOC', `${Number(tel.battery_soc || 0).toFixed(1)}%`)}
           ${_statRow('Voltage / Current / Power', `${Number(tel.battery_voltage || 0).toFixed(2)} V · ${Number(tel.battery_amps || 0).toFixed(1)} A · ${Math.round(tel.total_battery_w || 0)} W`)}
           ${_statRow('Active SOC Source', soc.source_label || soc.mode || '--')}
-          ${_statRow('Tracked / Effective Ah', `${Number(soc.remaining_ah || 0).toFixed(1)} / ${Number(soc.effective_capacity_ah || 0).toFixed(1)} Ah`)}
-          ${_statRow('Learned Capacity', Number(soc.learned_capacity_ah || 0) >= 20 ? `${Number(soc.learned_capacity_ah).toFixed(1)} Ah` : 'Learning...')}
+          ${_statRow('Tracked / Effective Ah', `${Number(soc.remaining_ah || 0).toFixed(1)} / ${Number(soc.effective_capacity_ah || 0).toFixed(1)} Ah (${ahToKwh(soc.remaining_ah).toFixed(1)} / ${ahToKwh(soc.effective_capacity_ah).toFixed(1)} kWh)`)}
+          ${_statRow('Learned Capacity', Number(soc.learned_capacity_ah || 0) >= 20 ? fmtAhKwh(soc.learned_capacity_ah, 1) : 'Learning...')}
           ${_statRow('Observed V / A Extremes', `${soc.min_v_seen ?? '--'}–${soc.max_v_seen ?? '--'} V · ${soc.min_a_seen ?? '--'}–${soc.max_a_seen ?? '--'} A`)}
         </div>
       </div>
@@ -3697,12 +4498,14 @@ async function openKpiStats(kind) {
       <div class="kpi-stat-section">
         <h4>Today, 30-Day &amp; All-Time Energy Throughput</h4>
         <div class="kpi-stats-grid">
-          ${_statRow('Today Charged / Discharged', `${Number(today.battery_charge_kwh || 0).toFixed(2)} / ${Number(today.battery_discharge_kwh || 0).toFixed(2)} kWh`)}
+          ${_statRow('Today Charged', fmtKwhAh(today.battery_charge_kwh, 2))}
+          ${_statRow('Today Discharged', fmtKwhAh(today.battery_discharge_kwh, 2))}
           ${_statRow('Today Min / Max Voltage', `${today.min_batt_v != null ? Number(today.min_batt_v).toFixed(2) : '--'} V / ${today.max_batt_v != null ? Number(today.max_batt_v).toFixed(2) : '--'} V`)}
           ${_statRow('Today Min / Max SOC', `${today.min_soc != null ? Number(today.min_soc).toFixed(0) : '--'}% / ${today.max_soc != null ? Number(today.max_soc).toFixed(0) : '--'}%`)}
-          ${_statRow('Last 30d Charged / Discharged', `${Number(d30.battery_charge_kwh || 0).toFixed(1)} / ${Number(d30.battery_discharge_kwh || 0).toFixed(1)} kWh`)}
-          ${_statRow('All-Time Charged', `${Number(all.battery_charge_kwh || 0).toFixed(1)} kWh`)}
-          ${_statRow('All-Time Discharged', `${Number(all.battery_discharge_kwh || 0).toFixed(1)} kWh`)}
+          ${_statRow('Last 30d Charged', fmtKwhAh(d30.battery_charge_kwh, 1))}
+          ${_statRow('Last 30d Discharged', fmtKwhAh(d30.battery_discharge_kwh, 1))}
+          ${_statRow('All-Time Charged', fmtKwhAh(all.battery_charge_kwh, 1))}
+          ${_statRow('All-Time Discharged', fmtKwhAh(all.battery_discharge_kwh, 1))}
         </div>
       </div>
     `;
@@ -3724,11 +4527,11 @@ async function openKpiStats(kind) {
       <div class="kpi-stat-section">
         <h4>Today, 30-Day &amp; All-Time Grid Import</h4>
         <div class="kpi-stats-grid">
-          ${_statRow('Today Grid Import', `${Number(today.grid_kwh || 0).toFixed(2)} kWh`)}
+          ${_statRow('Today Grid Import', fmtKwhAh(today.grid_kwh, 2))}
           ${_statRow('Today Min / Max Grid V', `${today.min_grid_v != null ? Number(today.min_grid_v).toFixed(1) : '--'} V / ${today.max_grid_v != null ? Number(today.max_grid_v).toFixed(1) : '--'} V`)}
-          ${_statRow('Last 30 Days Import', `${Number(d30.grid_kwh || 0).toFixed(1)} kWh`)}
-          ${_statRow('All-Time Grid Import', `${Number(all.grid_kwh || 0).toFixed(1)} kWh`)}
-          ${_statRow('Highest Import Day', `${Number(rec.high_grid_kwh || 0).toFixed(2)} kWh (${rec.high_grid_date || '--'})`)}
+          ${_statRow('Last 30 Days Import', fmtKwhAh(d30.grid_kwh, 1))}
+          ${_statRow('All-Time Grid Import', fmtKwhAh(all.grid_kwh, 1))}
+          ${_statRow('Highest Import Day', `${fmtKwhAh(rec.high_grid_kwh, 2)} (${rec.high_grid_date || '--'})`)}
         </div>
       </div>
     `;
@@ -3739,9 +4542,24 @@ async function openKpiStats(kind) {
     const loadHz = invs.find(i => i.connected && i.ac_output_frequency > 10)?.ac_output_frequency || 0;
     const loadA = loadV > 10 ? (Number(tel.total_load_w || 0) / loadV) : 0;
     const peakLoadToday = Math.max(Number(today.max_load_w || 0), Number(tel.total_load_w || 0));
-    const perInvHtml = invs.map(i =>
-      _statRow(`${i.name}`, `${Math.round(i.ac_output_active_w || 0)} W (${i.load_percent || 0}%) · ${fmtTemp(i.heatsink_temp_c || 0, 0)}`)
-    ).join('');
+    const perTodayLoad = stats.per_inv_today_load_kwh || {};
+    const per30dLoad = stats.per_inv_30d_load_kwh || {};
+    const perInvHtml = invs.map(i => {
+      const k = String(i.inverter_id);
+      const tKwh = Number(perTodayLoad[k] || 0);
+      const mKwh = Number(per30dLoad[k] || 0);
+      return `
+      <div class="kpi-stat-section">
+        <h4>${i.name} ${i.connected ? '' : '(Offline)'}</h4>
+        <div class="kpi-stats-grid">
+          ${_statRow('Live Load', `${Math.round(i.ac_output_active_w || 0)} W (${i.load_percent || 0}%)`)}
+          ${_statRow('Today Load', fmtKwhAh(tKwh, 2))}
+          ${_statRow('30-Day Running Total', fmtKwhAh(mKwh, 1))}
+          ${_statRow('Heatsink Temp', fmtTemp(i.heatsink_temp_c || 0, 0))}
+        </div>
+      </div>
+    `;
+    }).join('');
     body.innerHTML = `
       <div class="kpi-stat-section">
         <h4>Live Home Load</h4>
@@ -3756,17 +4574,14 @@ async function openKpiStats(kind) {
       <div class="kpi-stat-section">
         <h4>Today, 30-Day &amp; All-Time Load</h4>
         <div class="kpi-stats-grid">
-          ${_statRow('Today Home Load', `${Number(today.load_kwh || 0).toFixed(2)} kWh`)}
+          ${_statRow('Today Home Load', fmtKwhAh(today.load_kwh, 2))}
           ${_statRow('Peak Load Today', `${Math.round(peakLoadToday)} W (${(peakLoadToday / 1000).toFixed(2)} kW)`)}
-          ${_statRow('Last 30 Days Load', `${Number(d30.load_kwh || 0).toFixed(1)} kWh`)}
-          ${_statRow('All-Time Load Total', `${Number(all.load_kwh || 0).toFixed(1)} kWh`)}
+          ${_statRow('Last 30 Days Load', fmtKwhAh(d30.load_kwh, 1))}
+          ${_statRow('All-Time Load Total', fmtKwhAh(all.load_kwh, 1))}
           ${_statRow('All-Time Peak Load', `${Math.round(rec.peak_load_w || 0)} W (${rec.peak_load_date || '--'})`)}
         </div>
       </div>
-      <div class="kpi-stat-section">
-        <h4>Per-Inverter Load &amp; Heatsink Temp</h4>
-        <div class="kpi-stats-grid">${perInvHtml}</div>
-      </div>
+      ${perInvHtml}
     `;
   }
 }
@@ -3810,6 +4625,10 @@ function onTempUnitChange(unit) {
   const authed = await checkAuthState();
   if (authed) {
     await bootAuthenticatedApp();
+    const urlTab = new URLSearchParams(location.search).get('tab');
+    if (urlTab && document.getElementById(`tab-${urlTab}`)) {
+      switchTab(urlTab);
+    }
   }
 
   // Cleanly re-fit & rebuild active charts on mobile portrait <-> landscape orientation change or window resize

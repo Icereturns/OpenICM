@@ -5,6 +5,8 @@ import csv
 import functools
 import io
 import logging
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -32,6 +34,8 @@ from openicm.bms.victron_vedirect import VictronVEDirectDriver
 from openicm.config import BASE_DIR, DATA_DIR, DEV_MODE, STATIC_DIR
 from openicm.database import Database
 from openicm.drivers.base import InverterDriver, SystemTelemetry
+from openicm.drivers.deye_modbus import DeyeModbusDriver
+from openicm.drivers.growatt_modbus import GrowattModbusDriver
 from openicm.drivers.models import get_catalog_payload, get_model_spec
 from openicm.drivers.simulator import SimulatorDriver
 from openicm.drivers.voltronic_pi16_pi17 import VoltronicPI16PI17Driver
@@ -141,6 +145,10 @@ class OpenICMRuntime:
             return VoltronicPI16PI17Driver(hw, protocol="pi17")
         if drv_type == "voltronic_pi16":
             return VoltronicPI16PI17Driver(hw, protocol="pi16")
+        if drv_type == "deye_modbus":
+            return DeyeModbusDriver(hw)
+        if drv_type == "growatt_modbus":
+            return GrowattModbusDriver(hw)
         # Both voltronic_pi30 and voltronic_pi30max use VoltronicPI30Driver
         return VoltronicPI30Driver(hw)
 
@@ -254,11 +262,28 @@ class OpenICMRuntime:
         today_solar = dict(self._today_solar_cache)
         if tel_dict and float(tel_dict.get("total_pv_w") or 0) > today_solar.get("peak_pv_w", 0):
             today_solar["peak_pv_w"] = round(float(tel_dict["total_pv_w"]), 0)
+        # Refresh cached Tailscale key-expiry summary every 15 minutes (for mandatory-blue Dashboard banner)
+        if not hasattr(self, "_ts_expiry_cache") or (now_m - getattr(self, "_ts_expiry_ts", 0.0)) >= 900.0:
+            self._ts_expiry_cache = _read_tailscale_status_sync()
+            self._ts_expiry_ts = now_m
+        # Refresh cached SD card / disk storage health every 15 minutes
+        if not hasattr(self, "_storage_cache") or (now_m - getattr(self, "_storage_ts", 0.0)) >= 900.0:
+            self._storage_cache = self._read_storage_health()
+            self._storage_ts = now_m
+        ts_st = self._ts_expiry_cache or {}
+        ts_expiry = {
+            "connected": bool(ts_st.get("connected")),
+            "key_expiry_disabled": bool(ts_st.get("key_expiry_disabled")),
+            "days_until_expiry": ts_st.get("days_until_expiry"),
+            "key_expiry_date": ts_st.get("key_expiry_date") or "",
+        }
         return {
             "version": __version__,
             "dev_mode": DEV_MODE,
             "telemetry": tel_dict,
             "today_solar": today_solar,
+            "tailscale_expiry": ts_expiry,
+            "storage": self._storage_cache,
             "bms": self.latest_bms_bank,
             "decision": decision,
             "override": override,
@@ -302,6 +327,53 @@ class OpenICMRuntime:
         for ws in dead:
             self.ws_clients.discard(ws)
 
+    def _read_storage_health(self) -> Dict[str, Any]:
+        """Check SD card / disk free space and SQLite DB size."""
+        try:
+            usage = shutil.disk_usage(str(DATA_DIR))
+            free_mb = round(usage.free / (1024.0 * 1024.0), 1)
+            total_mb = round(usage.total / (1024.0 * 1024.0), 1)
+            used_pct = round((usage.used / usage.total) * 100.0, 1) if usage.total > 0 else 0.0
+        except Exception:
+            free_mb, total_mb, used_pct = 0.0, 0.0, 0.0
+        db_mb = self.db.get_db_size_mb()
+        return {
+            "free_mb": free_mb,
+            "total_mb": total_mb,
+            "used_pct": used_pct,
+            "db_size_mb": db_mb,
+            "low_disk": total_mb > 0 and free_mb < 1000.0,
+            "critical_disk": total_mb > 0 and free_mb < 500.0,
+        }
+
+    def _run_storage_maintenance(self, settings: Dict[str, Any]) -> None:
+        """Apply optional trend retention and auto-trim oldest 15s trends if disk drops below 500 MB free."""
+        st = self._read_storage_health()
+        self._storage_cache = st
+        self._storage_ts = time.monotonic()
+        ret_days = int((settings.get("system") or {}).get("trend_retention_days") or 0)
+        if ret_days > 0:
+            deleted = self.db.prune_old_trends(older_than_days=ret_days)
+            if deleted > 0:
+                logger.info("Trend retention (%dd): pruned %d old 15s trend rows", ret_days, deleted)
+        if st.get("critical_disk"):
+            # Free space by trimming oldest 30d of 15s trend_samples (never touching daily/hourly totals!)
+            deleted = self.db.prune_old_trends(trim_oldest_days=30)
+            if deleted > 0:
+                logger.warning(
+                    "Low disk space (%.0f MB free): auto-trimmed %d oldest 15s trend rows (daily/hourly history preserved)",
+                    st["free_mb"],
+                    deleted,
+                )
+                self.db.log_command(
+                    "STORAGE_TRIM",
+                    f"Low disk ({st['free_mb']:.0f} MB free): auto-trimmed {deleted} oldest 15s trend rows",
+                    0,
+                    "system",
+                    True,
+                )
+                self._storage_cache = self._read_storage_health()
+
     async def _poll_loop(self) -> None:
         while not self._stop_event.is_set():
             settings = self.db.get_settings()
@@ -309,7 +381,6 @@ class OpenICMRuntime:
             trend_sec = max(5, int(settings.get("system", {}).get("trend_log_interval_sec", 15)))
             try:
                 tel = await _to_thread(self.driver.poll)
-                self.latest_telemetry = tel
 
                 # Poll all configured BMS packs (1 to 16+ batteries)
                 if self.bms_drivers:
@@ -436,29 +507,62 @@ class OpenICMRuntime:
                     a for a in tel.active_alarms
                     if (int(a.get("inverter_id", 0)), str(a.get("code", ""))) not in self.acknowledged_alarms
                 ]
+                # Publish latest_telemetry ONLY after BMS SOC & alarm suppression are applied (no 75%->32% flash!)
+                self.latest_telemetry = tel
                 for inv in tel.inverters:
                     self.db.sync_active_alarms(
                         inv.inverter_id,
                         [a.to_dict() for a in inv.alarms],
                     )
 
-                # Read Raspberry Pi CPU temperature & BMS battery temperature
+                # Read Raspberry Pi CPU temperature & BMS battery temperature (prefer cell NTC sensors <= 70C)
                 self.latest_pi_temp_c = _read_pi_temp_c()
-                batt_temps: List[float] = []
+                cell_temps: List[float] = []
+                mos_temps: List[float] = []
                 if self.latest_bms_bank and self.latest_bms_bank.get("packs"):
                     for pk in self.latest_bms_bank["packs"]:
                         if pk.get("connected"):
                             for tv in (pk.get("temperatures_c") or []):
-                                if tv is not None and float(tv) > -40:
-                                    batt_temps.append(float(tv))
-                            if pk.get("mos_temp_c") and float(pk["mos_temp_c"]) > 0:
-                                batt_temps.append(float(pk["mos_temp_c"]))
+                                if tv is not None and -20.0 <= float(tv) <= 70.0:
+                                    cell_temps.append(float(tv))
+                            mv = pk.get("mos_temp_c")
+                            if mv is not None and 0.0 < float(mv) <= 70.0:
+                                mos_temps.append(float(mv))
+                batt_temps = cell_temps if cell_temps else mos_temps
                 max_batt_temp = round(max(batt_temps), 1) if batt_temps else None
                 per_inv_temps = {
                     str(inv.inverter_id): round(float(inv.heatsink_temp_c), 1)
                     for inv in tel.inverters
                     if inv.connected and inv.heatsink_temp_c > 0
                 }
+                per_inv_pv_w = {
+                    str(inv.inverter_id): round(float(inv.total_pv_watts), 1)
+                    for inv in tel.inverters
+                    if inv.connected and inv.total_pv_watts > 0
+                }
+                per_inv_load_w = {
+                    str(inv.inverter_id): round(float(inv.ac_output_active_w), 1)
+                    for inv in tel.inverters
+                    if inv.connected and inv.ac_output_active_w > 0
+                }
+                pv_volts_list = [
+                    float(v)
+                    for inv in tel.inverters
+                    if inv.connected
+                    for v in (inv.pv1_voltage, inv.pv2_voltage)
+                    if v and float(v) > 10.0
+                ]
+                avg_pv_v = round(sum(pv_volts_list) / len(pv_volts_list), 1) if pv_volts_list else 0.0
+                sum_pv_a = round(
+                    sum(
+                        max(0.0, float(inv.pv1_current or 0.0)) + max(0.0, float(inv.pv2_current or 0.0))
+                        for inv in tel.inverters
+                        if inv.connected
+                    ),
+                    1,
+                )
+                if sum_pv_a <= 0.0 and avg_pv_v > 10.0 and tel.total_pv_w > 0:
+                    sum_pv_a = round(float(tel.total_pv_w) / avg_pv_v, 1)
 
                 # Run automation decision
                 await _to_thread(self.automation.apply, self.driver, tel)
@@ -484,12 +588,34 @@ class OpenICMRuntime:
                         pi_temp=self.latest_pi_temp_c,
                         batt_temp=max_batt_temp,
                         inv_temps=per_inv_temps,
+                        inv_pv_w=per_inv_pv_w,
+                        inv_load_w=per_inv_load_w,
+                        pv_v=avg_pv_v,
+                        pv_a=sum_pv_a,
                     )
+
+                if not hasattr(self, "_last_storage_maint_ts") or (now_mono - self._last_storage_maint_ts) >= 3600.0:
+                    self._last_storage_maint_ts = now_mono
+                    await _to_thread(self._run_storage_maintenance, settings)
 
                 mqtt_cfg = settings.get("integrations", {}).get("mqtt", {})
                 if mqtt_cfg.get("enabled") and now_mono - self._last_mqtt_ts >= max(2, int(mqtt_cfg.get("publish_interval_sec", 5))):
                     self._last_mqtt_ts = now_mono
-                    self.mqtt.publish_telemetry(tel)
+                    tz_n = str(settings.get("system", {}).get("timezone") or "auto")
+                    today_s = resolve_local_now(tz_n).strftime("%Y-%m-%d")
+                    today_row = self.db.get_kpi_deep_stats(today_s).get("today", {})
+                    self.mqtt.publish_telemetry(
+                        tel,
+                        bms_bank=self.latest_bms_bank,
+                        today_energy={
+                            "pv_kwh": round(float(today_row.get("pv_kwh") or 0), 3),
+                            "load_kwh": round(float(today_row.get("load_kwh") or 0), 3),
+                            "grid_kwh": round(float(today_row.get("grid_kwh") or 0), 3),
+                            "battery_charge_kwh": round(float(today_row.get("battery_charge_kwh") or 0), 3),
+                            "battery_discharge_kwh": round(float(today_row.get("battery_discharge_kwh") or 0), 3),
+                        },
+                        pi_temp_c=self.latest_pi_temp_c,
+                    )
 
                 emon_cfg = settings.get("integrations", {}).get("emoncms", {})
                 if emon_cfg.get("enabled") and now_mono - self._last_emon_ts >= max(5, int(emon_cfg.get("interval_sec", 10))):
@@ -601,7 +727,14 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="OpenICM", version=__version__, lifespan=lifespan)
 
 PUBLIC_API_PATHS = {"/api/health", "/api/auth/me", "/api/auth/login", "/api/auth/logout"}
-VIEWER_ALLOWED_GET_PATHS = {"/api/status", "/api/kpi-stats", "/api/history/trends", "/api/hardware/catalog"}
+VIEWER_ALLOWED_GET_PATHS = {
+    "/api/status",
+    "/api/kpi-stats",
+    "/api/history/trends",
+    "/api/history/summary",
+    "/api/history/day",
+    "/api/hardware/catalog",
+}
 
 
 @app.middleware("http")
@@ -657,13 +790,20 @@ async def auth_me(request: Request):
 
 
 @app.post("/api/auth/login")
-async def auth_login(payload: Dict[str, Any], response: Response):
+async def auth_login(payload: Dict[str, Any], request: Request, response: Response):
     username = str(payload.get("username") or "").strip()
     password = str(payload.get("password") or "")
     remember = bool(payload.get("remember", True))
+    client_ip = request.client.host if request.client else "unknown"
+    rate_key = f"{client_ip}:{username.lower()}"
+    wait_sec = runtime.auth.check_rate_limit(rate_key)
+    if wait_sec is not None:
+        raise HTTPException(status_code=429, detail=f"Too many failed login attempts. Try again in {wait_sec}s.")
     sess = runtime.auth.authenticate(username, password, remember=remember)
     if not sess:
+        runtime.auth.record_login_failure(rate_key)
         raise HTTPException(status_code=401, detail="Invalid username or password")
+    runtime.auth.clear_login_failures(rate_key)
     response.set_cookie(
         key=SESSION_COOKIE_NAME,
         value=sess["token"],
@@ -1194,6 +1334,167 @@ async def run_revert_to_icm():
     if proc.returncode != 0:
         raise HTTPException(status_code=500, detail=output.strip() or "Revert script failed")
     return {"ok": True, "output": output.strip()}
+
+
+def _parse_tailscale_key_expiry(raw_expiry: str) -> Dict[str, Any]:
+    """Parse Tailscale Self.KeyExpiry ISO-8601 timestamp into remaining days & expiry-disabled flag."""
+    from datetime import datetime, timezone
+    s = str(raw_expiry or "").strip()
+    if not s or s.startswith("0001-01-01"):
+        return {"key_expiry_disabled": True, "days_until_expiry": None, "key_expiry_date": ""}
+    try:
+        iso = s.replace("Z", "+00:00")
+        # Python 3.8 fromisoformat handles up to 6 fractional digits; trim nanoseconds if present
+        if "." in iso:
+            head, rest = iso.split(".", 1)
+            tz_idx = max(rest.find("+"), rest.find("-"))
+            if tz_idx != -1:
+                frac, tz_part = rest[:tz_idx], rest[tz_idx:]
+                iso = f"{head}.{frac[:6]}{tz_part}"
+            else:
+                iso = f"{head}.{rest[:6]}"
+        exp_dt = datetime.fromisoformat(iso)
+        if exp_dt.tzinfo is None:
+            exp_dt = exp_dt.replace(tzinfo=timezone.utc)
+        now_utc = datetime.now(timezone.utc)
+        delta_days = int((exp_dt - now_utc).total_seconds() // 86400)
+        return {
+            "key_expiry_disabled": False,
+            "days_until_expiry": max(0, delta_days),
+            "key_expiry_date": exp_dt.strftime("%Y-%m-%d"),
+        }
+    except Exception:
+        return {"key_expiry_disabled": False, "days_until_expiry": None, "key_expiry_date": ""}
+
+
+def _read_tailscale_status_sync() -> Dict[str, Any]:
+    """Synchronously read Tailscale status & KeyExpiry on Linux/Raspberry Pi."""
+    base = {
+        "is_linux": sys.platform.startswith("linux"),
+        "installed": False,
+        "connected": False,
+        "backend_state": "",
+        "ip": "",
+        "ips": [],
+        "hostname": "",
+        "auth_url": "",
+        "key_expiry_disabled": False,
+        "days_until_expiry": None,
+        "key_expiry_date": "",
+    }
+    if not base["is_linux"] or not shutil.which("tailscale"):
+        return base
+    base["installed"] = True
+    try:
+        import json as _json
+        proc = subprocess.run(
+            ["tailscale", "status", "--json"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        data = _json.loads(proc.stdout) if proc.stdout.strip().startswith("{") else {}
+        backend = str(data.get("BackendState") or "")
+        ips = data.get("TailscaleIPs") or []
+        self_node = data.get("Self") or {}
+        dns_name = str(self_node.get("DNSName") or "").rstrip(".")
+        host_name = dns_name or str(self_node.get("HostName") or "")
+        exp_info = _parse_tailscale_key_expiry(str(self_node.get("KeyExpiry") or ""))
+        base.update({
+            "connected": backend == "Running" and len(ips) > 0,
+            "backend_state": backend,
+            "ip": ips[0] if ips else "",
+            "ips": ips,
+            "hostname": host_name,
+            "auth_url": str(data.get("AuthURL") or ""),
+            **exp_info,
+        })
+        return base
+    except Exception as exc:
+        base["error"] = str(exc)
+        return base
+
+
+@app.get("/api/system/tailscale/status")
+async def tailscale_status():
+    """Check whether Tailscale is installed, connected, and when its key expires."""
+    st = await _to_thread(_read_tailscale_status_sync)
+    runtime._ts_expiry_cache = st
+    runtime._ts_expiry_ts = time.monotonic()
+    return st
+
+
+@app.post("/api/system/tailscale/install")
+async def tailscale_install():
+    """Install official Tailscale package on Raspberry Pi / Linux and grant non-root operator access."""
+    if not sys.platform.startswith("linux"):
+        raise HTTPException(status_code=400, detail="Tailscale installer is only available on Linux/Raspberry Pi")
+    try:
+        user = os.environ.get("USER") or "pi"
+        proc = await _to_thread(
+            subprocess.run,
+            [
+                "bash", "-c",
+                f"curl -fsSL https://tailscale.com/install.sh | sudo sh && sudo tailscale set --operator={user} || true",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=240,
+        )
+        if proc.returncode != 0 and not shutil.which("tailscale"):
+            raise RuntimeError((proc.stderr or proc.stdout or "Install failed")[-400:])
+        return {"ok": True, "message": "Tailscale installed! Click Connect to Tailscale to sign in."}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Tailscale install failed: {exc}")
+
+
+@app.post("/api/system/tailscale/up")
+async def tailscale_up():
+    """Start Tailscale authentication and return the official login.tailscale.com URL."""
+    if not sys.platform.startswith("linux") or not shutil.which("tailscale"):
+        raise HTTPException(status_code=400, detail="Tailscale is not installed on this device")
+    try:
+        import re as _re
+        user = os.environ.get("USER") or "pi"
+        proc = await _to_thread(
+            subprocess.run,
+            [
+                "bash", "-c",
+                f"sudo -n tailscale set --operator={user} 2>/dev/null || true; "
+                "timeout 6 sudo -n tailscale up --timeout=5s 2>&1 || timeout 6 tailscale up --timeout=5s 2>&1 || true",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=14,
+        )
+        out = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        m = _re.search(r"https://login\.tailscale\.com/\S+", out)
+        auth_url = m.group(0) if m else ""
+        st = await tailscale_status()
+        if not auth_url and st.get("auth_url"):
+            auth_url = st["auth_url"]
+        return {"ok": True, "auth_url": auth_url, "status": st}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Tailscale connect error: {exc}")
+
+
+@app.post("/api/system/tailscale/down")
+async def tailscale_down():
+    """Pause/disconnect Tailscale remote access cleanly."""
+    if not sys.platform.startswith("linux") or not shutil.which("tailscale"):
+        raise HTTPException(status_code=400, detail="Tailscale is not installed on this device")
+    try:
+        await _to_thread(
+            subprocess.run,
+            ["bash", "-c", "sudo -n tailscale down 2>&1 || tailscale down 2>&1 || true"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        st = await tailscale_status()
+        return {"ok": True, "status": st}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Tailscale disconnect error: {exc}")
 
 
 @app.get("/api/system/update-status")

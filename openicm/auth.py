@@ -5,6 +5,7 @@ import hmac
 import secrets
 import sqlite3
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -37,7 +38,29 @@ class AuthManager:
     def __init__(self, db_path: Path):
         self.db_path = Path(db_path)
         self._lock = threading.RLock()
+        self._login_failures: Dict[str, List[float]] = {}
         self._init_schema()
+
+    def check_rate_limit(self, key: str, max_attempts: int = 5, window_sec: float = 300.0, lockout_sec: float = 60.0) -> Optional[int]:
+        """Return remaining lockout seconds if `key` exceeded max_attempts, else None."""
+        now = time.monotonic()
+        with self._lock:
+            fails = [t for t in self._login_failures.get(key, []) if now - t <= window_sec]
+            self._login_failures[key] = fails
+            if len(fails) >= max_attempts:
+                elapsed = now - fails[-1]
+                if elapsed < lockout_sec:
+                    return max(1, int(lockout_sec - elapsed))
+                self._login_failures[key] = []
+            return None
+
+    def record_login_failure(self, key: str) -> None:
+        with self._lock:
+            self._login_failures.setdefault(key, []).append(time.monotonic())
+
+    def clear_login_failures(self, key: str) -> None:
+        with self._lock:
+            self._login_failures.pop(key, None)
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=15.0)

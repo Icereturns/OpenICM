@@ -1171,12 +1171,17 @@ body.theme-dark .feat-badge { background: rgba(96, 165, 250, 0.2); color: #93c5f
 }
 
 /* Role-Based Access Control UI Enforcement */
-body.role-viewer .nav-tabs,
+body.role-viewer .nav-btn[data-tab="schedule"],
+body.role-viewer .nav-btn[data-tab="inverters"],
+body.role-viewer .nav-btn[data-tab="bms"],
+body.role-viewer .nav-btn[data-tab="settings"],
 body.role-viewer #helpAboutBtn,
 body.role-viewer #overrideControlsBar,
 body.role-viewer #alarmBanner {
   display: none !important;
 }
+body.role-viewer .nav-tabs { margin-top: 10px; margin-bottom: 14px; }
+body.role-viewer .main-content { margin-top: 4px; }
 body.role-viewer .inv-card { cursor: default; }
 body.role-viewer .inv-card:hover { transform: none; border-color: var(--border); }
 
@@ -1344,3 +1349,306 @@ body.theme-dark .learned-cap-box span { color: #fcd34d; }
 .kpi-stat-kv { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding: 6px 8px; border-radius: 6px; background: var(--card-bg); border: 1px solid var(--border); font-size: 0.85rem; }
 .kpi-stat-kv span { color: var(--muted); }
 .kpi-stat-kv strong { text-align: right; color: var(--text); }
+
+/* Large, Accessible 2-Line Stacked Navigation Buttons (Easy to read for older eyes) */
+.nav-btn { min-height: 64px; padding: 10px 14px; gap: 10px; }
+.nav-btn .ui-ico { width: 34px; height: 34px; flex-shrink: 0; }
+.nav-lbl { display: inline-block; line-height: 1.15; text-align: left; font-size: 1.02rem; font-weight: 700; }
+
+/* Inverter Card Header: Top-aligned pill + status dot + "comms via / Parallel" stack */
+.inv-card-head { align-items: flex-start !important; }
+.inv-head-stack { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; flex-shrink: 0; }
+.inv-comms-via { font-size: 0.72rem; color: var(--muted); line-height: 1.1; margin-top: 2px; }
+.pill-parallel-via { font-size: 0.72rem; padding: 2px 8px; background: rgba(37,99,235,0.14); color: #2563eb; border: 1px solid rgba(37,99,235,0.3); }
+
+/* Dashboard 2: Bright, Lush Animated SVG Power Flow Diagram (Light-Theme First + Dark Mode) */
+.pf-stage {
+  width: 100%;
+  overflow: hidden;
+  display: flex;
+  justify-content: center;
+  background: radial-gradient(circle at 50% 45%, #f8fafc 0%, #eef2ff 55%, #f1f5f9 100%);
+  border-radius: 18px;
+  padding: 10px;
+}
+[data-theme="dark"] .pf-stage {
+  background: radial-gradient(circle at 50% 45%, #1e293b 0%, #0f172a 100%);
+}
+.pf-svg { width: 100%; max-width: 1120px; height: auto; display: block; }
+.pf-node { cursor: pointer; }
+.pf-node:hover .pf-box { stroke-width: 3; }
+.pf-box { fill: #ffffff; stroke: var(--border); stroke-width: 2.2; transition: stroke-width 0.15s ease; }
+.pf-box-solar { fill: #fffbeb; stroke: #f59e0b; }
+.pf-box-grid { fill: #fef2f2; stroke: #ef4444; }
+.pf-box-gen { fill: #fff7ed; stroke: #ea580c; }
+.pf-box-aux { fill: #eef2ff; stroke: #6366f1; }
+.pf-box-batt { fill: #ecfdf5; stroke: #10b981; }
+.pf-box-load { fill: #f5f3ff; stroke: #7c3aed; }
+.pf-box-hub { fill: #ffffff; stroke: #38bdf8; stroke-width: 2.4; }
+[data-theme="dark"] .pf-box { fill: #1e293b; }
+[data-theme="dark"] .pf-box-solar { fill: #292014; stroke: #f59e0b; }
+[data-theme="dark"] .pf-box-grid { fill: #2b1417; stroke: #f87171; }
+[data-theme="dark"] .pf-box-gen { fill: #2a1a10; stroke: #fb923c; }
+[data-theme="dark"] .pf-box-aux { fill: #1b1e38; stroke: #818cf8; }
+[data-theme="dark"] .pf-box-batt { fill: #0f2922; stroke: #34d399; }
+[data-theme="dark"] .pf-box-load { fill: #1f1933; stroke: #a78bfa; }
+[data-theme="dark"] .pf-box-hub { fill: #162235; stroke: #38bdf8; }
+.pf-lbl { fill: #64748b; font-size: 13px; font-weight: 800; letter-spacing: 0.07em; }
+.pf-lbl-solar { fill: #b45309; }
+.pf-lbl-grid { fill: #b91c1c; }
+.pf-lbl-gen { fill: #c2410c; }
+.pf-lbl-aux { fill: #4338ca; }
+.pf-lbl-batt { fill: #047857; }
+.pf-lbl-load { fill: #6d28d9; }
+[data-theme="dark"] .pf-lbl-solar { fill: #fbbf24; }
+[data-theme="dark"] .pf-lbl-grid { fill: #f87171; }
+[data-theme="dark"] .pf-lbl-gen { fill: #fb923c; }
+[data-theme="dark"] .pf-lbl-aux { fill: #a5b4fc; }
+[data-theme="dark"] .pf-lbl-batt { fill: #34d399; }
+[data-theme="dark"] .pf-lbl-load { fill: #c4b5fd; }
+.pf-lbl-badge { fill: #047857; font-size: 13px; font-weight: 700; }
+[data-theme="dark"] .pf-lbl-badge { fill: #6ee7b7; }
+.pf-val { fill: #0f172a; font-size: 29px; font-weight: 800; }
+[data-theme="dark"] .pf-val { fill: #f8fafc; }
+.pf-meta { fill: #475569; font-size: 14.5px; font-weight: 600; }
+.pf-meta-sub { font-size: 13.5px; fill: #64748b; }
+[data-theme="dark"] .pf-meta { fill: #cbd5e1; }
+[data-theme="dark"] .pf-meta-sub { fill: #94a3b8; }
+.pf-hub-mode { fill: #0284c7; font-size: 15px; font-weight: 800; letter-spacing: 0.04em; }
+[data-theme="dark"] .pf-hub-mode { fill: #38bdf8; }
+.pf-batt-pct { fill: #ffffff; font-size: 15px; font-weight: 800; paint-order: stroke; stroke: rgba(15,23,42,0.55); stroke-width: 3px; stroke-linejoin: round; }
+.pf-track { fill: none; stroke: rgba(148,163,184,0.34); stroke-width: 10; stroke-linecap: round; }
+.pf-flow { fill: none; stroke-width: 6; stroke-linecap: round; stroke-dasharray: 12 14; opacity: 0; transition: opacity 0.25s ease; }
+.pf-flow.active { opacity: 1; animation: pfDash 1.05s linear infinite; }
+.pf-flow.active.reverse { animation: pfDashRev 1.05s linear infinite; }
+.pf-flow-solar { stroke: #f59e0b; }
+.pf-flow-grid { stroke: #ef4444; }
+.pf-flow-grid.exporting { stroke: #f59e0b; }
+.pf-flow-gen { stroke: #ea580c; }
+.pf-flow-aux { stroke: #6366f1; }
+.pf-flow-batt { stroke: #10b981; }
+.pf-flow-load-solar { stroke: #f59e0b; }
+.pf-flow-load-batt { stroke: #10b981; }
+.pf-flow-load-grid { stroke: #ef4444; }
+.pf-flow.blend-2 { stroke-dasharray: 10 26; }
+.pf-flow.blend-3 { stroke-dasharray: 9 36; }
+body.reduced-motion .pf-flow.active { animation: none !important; stroke-dasharray: none; }
+@keyframes pfDash { from { stroke-dashoffset: 52; } to { stroke-dashoffset: 0; } }
+@keyframes pfDashRev { from { stroke-dashoffset: 0; } to { stroke-dashoffset: 52; } }
+
+/* Mandatory-Action Blue Banner (ISO safety-sign blue; visible to ALL roles including Viewer) */
+.action-banner {
+  background: linear-gradient(90deg, #1d4ed8, #2563eb);
+  color: #ffffff;
+  border-radius: 12px;
+  padding: 11px 16px;
+  margin-bottom: 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 600;
+  font-size: 0.94rem;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(29, 78, 216, 0.25);
+}
+.action-banner .alarm-action { margin-left: auto; opacity: 0.92; font-size: 0.85rem; }
+
+/* History 5-Card Color-Coded Stacked kWh + Non-Bold (Ah) Tiles */
+.kpi-mini-hist {
+  min-height: 76px;
+  border-top: 3px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+}
+.kpi-mini-grid { border-top-color: #ef4444; }
+.kpi-mini-load { border-top-color: #7c3aed; }
+.kpi-mini-pv { border-top-color: #f59e0b; }
+.kpi-mini-chg { border-top-color: #10b981; }
+.kpi-mini-dis { border-top-color: #059669; }
+.kpi-mini-ah {
+  font-size: 0.82rem;
+  font-weight: 400;
+  color: var(--muted);
+  line-height: 1.15;
+}
+
+/* Two-Section Bluetooth BLE Scan Grouping */
+.ble-section-hdr {
+  font-size: 0.82rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+  margin: 10px 0 6px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+}
+.ble-other-group { opacity: 0.84; }
+
+/* Tailscale Onboarding Steps & Remote URL Box */
+.ts-steps {
+  display: grid;
+  gap: 4px;
+  font-size: 0.88rem;
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+.ts-steps a { color: var(--accent); font-weight: 600; }
+.ts-remote-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  background: rgba(16, 185, 129, 0.09);
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+
+/* Pretty Custom Calendar Popover (Centered Year Pills, Zero Future Years) */
+.cal-picker-wrap, .metric-drop-wrap { position: relative; display: inline-flex; }
+.cal-trigger-btn, .metric-drop-btn { min-width: 142px; font-weight: 700; justify-content: center; }
+.cal-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: 312px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 12px;
+  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.22);
+  z-index: 120;
+}
+.cal-year-bar {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.cal-year-pills {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px;
+}
+.cal-year-pill {
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.cal-year-pill.active {
+  background: #2563eb;
+  border-color: #1d4ed8;
+  color: #ffffff;
+}
+.cal-year-select {
+  min-height: 32px !important;
+  padding: 3px 10px !important;
+  font-size: 0.84rem !important;
+  text-align: center;
+}
+.cal-month-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+.cal-weekdays {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  text-align: center;
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+.cal-days-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 3px;
+}
+.cal-day {
+  height: 34px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text);
+  font-size: 0.86rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.cal-day:hover:not(:disabled) { background: var(--surface-2); border-color: var(--border); }
+.cal-day.today { border-color: #2563eb; color: #2563eb; font-weight: 800; }
+.cal-day.selected { background: #2563eb; color: #ffffff !important; border-color: #1d4ed8; }
+.cal-day:disabled { opacity: 0.28; cursor: not-allowed; }
+.cal-footer {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+/* Multi-Select Checkbox Dropdown for 24-Hour Breakdown Metrics */
+.metric-drop-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  width: 268px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 10px 12px;
+  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.22);
+  z-index: 120;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.metric-drop-actions {
+  display: flex;
+  gap: 6px;
+  justify-content: space-between;
+  margin-bottom: 4px;
+}
+.metric-drop-group {
+  font-size: 0.72rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+  margin-top: 6px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+.metric-chk {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 6px;
+  border-radius: 8px;
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--text);
+  cursor: pointer;
+}
+.metric-chk:hover { background: var(--surface-2); }
+.metric-chk input[type="checkbox"] { width: 17px; height: 17px; accent-color: #2563eb; cursor: pointer; }
+.m-dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
+
+/* Align all inputs/selects evenly along the bottom edge even when a label wraps onto 2 lines */
+.field-row { align-items: flex-end; }

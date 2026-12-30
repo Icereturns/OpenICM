@@ -26,6 +26,7 @@ DEFAULT_SETTINGS = {
         "default_flat_rate_pence": 24.5,
         "poll_interval_sec": 3,
         "trend_log_interval_sec": 15,
+        "trend_retention_days": 0,  # 0 = Keep Forever (auto-trim oldest 15s trends only if < 500 MB free)
     },
     "hardware": {
         "driver": "voltronic_pi30",  # "voltronic_pi30" | "voltronic_pi30max" | "voltronic_pi18" | "voltronic_pi17" | "voltronic_pi16"

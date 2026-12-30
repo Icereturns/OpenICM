@@ -218,6 +218,9 @@ class Database:
                         ("pi_temp", "REAL DEFAULT NULL"),
                         ("batt_temp", "REAL DEFAULT NULL"),
                         ("inv_temps_json", "TEXT DEFAULT '{}'"),
+                        ("grid_v", "REAL DEFAULT NULL"),
+                        ("pv_v", "REAL DEFAULT NULL"),
+                        ("pv_a", "REAL DEFAULT NULL"),
                     ],
                 )
                 _ensure_cols(
@@ -227,8 +230,12 @@ class Database:
                         ("max_batt_temp", "REAL DEFAULT NULL"),
                         ("avg_inv_temp", "REAL DEFAULT NULL"),
                         ("inv_temps_json", "TEXT DEFAULT '{}'"),
+                        ("inv_pv_kwh_json", "TEXT DEFAULT '{}'"),
+                        ("inv_load_kwh_json", "TEXT DEFAULT '{}'"),
                     ],
                 )
+                # One-time sanitization: clear pre-v2.0 bogus Daly floating NTC spikes (> 70 C)
+                conn.execute("UPDATE daily_totals SET max_batt_temp = NULL WHERE max_batt_temp > 70.0")
 
                 # Seed 48 default half-hour slots if empty
                 slot_cnt = conn.execute("SELECT COUNT(*) FROM schedule_slots").fetchone()[0]
@@ -354,6 +361,10 @@ class Database:
         pi_temp: Optional[float] = None,
         batt_temp: Optional[float] = None,
         inv_temps: Optional[Dict[str, float]] = None,
+        inv_pv_w: Optional[Dict[str, float]] = None,
+        inv_load_w: Optional[Dict[str, float]] = None,
+        pv_v: Optional[float] = None,
+        pv_a: Optional[float] = None,
     ) -> None:
         inv_temps_clean = {str(k): round(float(v), 1) for k, v in (inv_temps or {}).items() if v is not None and float(v) > 0}
         inv_temps_str = json.dumps(inv_temps_clean)
@@ -369,12 +380,12 @@ class Database:
                     """
                     INSERT OR REPLACE INTO trend_samples
                     (ts, grid_w, load_w, pv_w, battery_w, battery_v, battery_a, battery_soc, inverter_mode,
-                     inv_temp, pi_temp, batt_temp, inv_temps_json)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     inv_temp, pi_temp, batt_temp, inv_temps_json, grid_v, pv_v, pv_a)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         ts, grid_w, load_w, pv_w, battery_w, battery_v, battery_a, battery_soc, inverter_mode,
-                        inv_temp, pi_temp, batt_temp, inv_temps_str,
+                        inv_temp, pi_temp, batt_temp, inv_temps_str, grid_v, pv_v, pv_a,
                     ),
                 )
 
@@ -404,19 +415,32 @@ class Database:
                         (date_str, hour, grid_kwh, load_kwh, pv_kwh, chg_kwh, dis_kwh),
                     )
 
-                    # Merge per-inverter daily max temperatures
+                    # Merge per-inverter daily max temperatures & cumulative PV/Load kWh
                     existing_inv_t: Dict[str, float] = {}
+                    existing_inv_pv: Dict[str, float] = {}
+                    existing_inv_load: Dict[str, float] = {}
                     prev_row = conn.execute(
-                        "SELECT inv_temps_json FROM daily_totals WHERE record_date = ?", (date_str,)
+                        "SELECT inv_temps_json, inv_pv_kwh_json, inv_load_kwh_json FROM daily_totals WHERE record_date = ?",
+                        (date_str,),
                     ).fetchone()
-                    if prev_row and prev_row[0]:
-                        try:
-                            existing_inv_t = json.loads(prev_row[0])
-                        except Exception:
-                            existing_inv_t = {}
+                    if prev_row:
+                        for idx_c, target_d in ((0, existing_inv_t), (1, existing_inv_pv), (2, existing_inv_load)):
+                            if prev_row[idx_c]:
+                                try:
+                                    target_d.update({str(k): float(v) for k, v in json.loads(prev_row[idx_c]).items()})
+                                except Exception:
+                                    pass
                     for k, v in inv_temps_clean.items():
                         existing_inv_t[k] = round(max(float(existing_inv_t.get(k, 0.0)), v), 1)
+                    for k, w in (inv_pv_w or {}).items():
+                        if w is not None and float(w) > 0:
+                            existing_inv_pv[str(k)] = round(existing_inv_pv.get(str(k), 0.0) + (float(w) * dt_hours / 1000.0), 4)
+                    for k, w in (inv_load_w or {}).items():
+                        if w is not None and float(w) > 0:
+                            existing_inv_load[str(k)] = round(existing_inv_load.get(str(k), 0.0) + (float(w) * dt_hours / 1000.0), 4)
                     merged_inv_temps_str = json.dumps(existing_inv_t)
+                    merged_inv_pv_str = json.dumps(existing_inv_pv)
+                    merged_inv_load_str = json.dumps(existing_inv_load)
 
                     conn.execute(
                         """
@@ -425,9 +449,9 @@ class Database:
                             battery_charge_kwh, battery_discharge_kwh, grid_export_kwh,
                             max_pv_w, max_load_w, min_batt_v, max_batt_v, min_soc, max_soc,
                             min_grid_v, max_grid_v, max_inv_temp, max_pi_temp, max_batt_temp,
-                            avg_inv_temp, inv_temps_json
+                            avg_inv_temp, inv_temps_json, inv_pv_kwh_json, inv_load_kwh_json
                         )
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         ON CONFLICT(record_date) DO UPDATE SET
                             grid_kwh = grid_kwh + excluded.grid_kwh,
                             load_kwh = load_kwh + excluded.load_kwh,
@@ -448,7 +472,9 @@ class Database:
                             max_pi_temp = CASE WHEN excluded.max_pi_temp IS NULL THEN max_pi_temp WHEN max_pi_temp IS NULL THEN excluded.max_pi_temp ELSE MAX(max_pi_temp, excluded.max_pi_temp) END,
                             max_batt_temp = CASE WHEN excluded.max_batt_temp IS NULL THEN max_batt_temp WHEN max_batt_temp IS NULL THEN excluded.max_batt_temp ELSE MAX(max_batt_temp, excluded.max_batt_temp) END,
                             avg_inv_temp = CASE WHEN excluded.avg_inv_temp IS NULL THEN avg_inv_temp ELSE excluded.avg_inv_temp END,
-                            inv_temps_json = excluded.inv_temps_json
+                            inv_temps_json = excluded.inv_temps_json,
+                            inv_pv_kwh_json = excluded.inv_pv_kwh_json,
+                            inv_load_kwh_json = excluded.inv_load_kwh_json
                         """,
                         (
                             date_str,
@@ -472,6 +498,8 @@ class Database:
                             batt_temp,
                             avg_inv_t,
                             merged_inv_temps_str,
+                            merged_inv_pv_str,
+                            merged_inv_load_str,
                         ),
                     )
                 conn.commit()
@@ -899,14 +927,24 @@ class Database:
             conn = self._connect()
             try:
                 row = conn.execute(
-                    "SELECT pv_kwh, max_pv_w FROM daily_totals WHERE record_date = ?",
+                    """
+                    SELECT pv_kwh, max_pv_w, grid_kwh, load_kwh, battery_charge_kwh, battery_discharge_kwh
+                    FROM daily_totals WHERE record_date = ?
+                    """,
                     (today_str,),
                 ).fetchone()
                 if not row:
-                    return {"pv_kwh": 0.0, "peak_pv_w": 0.0}
+                    return {
+                        "pv_kwh": 0.0, "peak_pv_w": 0.0, "grid_kwh": 0.0,
+                        "load_kwh": 0.0, "battery_charge_kwh": 0.0, "battery_discharge_kwh": 0.0,
+                    }
                 return {
                     "pv_kwh": round(float(row["pv_kwh"] or 0.0), 2),
                     "peak_pv_w": round(float(row["max_pv_w"] or 0.0), 0),
+                    "grid_kwh": round(float(row["grid_kwh"] or 0.0), 2),
+                    "load_kwh": round(float(row["load_kwh"] or 0.0), 2),
+                    "battery_charge_kwh": round(float(row["battery_charge_kwh"] or 0.0), 2),
+                    "battery_discharge_kwh": round(float(row["battery_discharge_kwh"] or 0.0), 2),
                 }
             finally:
                 conn.close()
@@ -975,10 +1013,41 @@ class Database:
                     "SELECT record_date, grid_kwh FROM daily_totals ORDER BY grid_kwh DESC LIMIT 1"
                 ).fetchone()
 
+                # Aggregate per-inverter Today & 30-Day PV/Load kWh
+                per_inv_today_pv: Dict[str, float] = {}
+                per_inv_today_load: Dict[str, float] = {}
+                per_inv_30d_pv: Dict[str, float] = {}
+                per_inv_30d_load: Dict[str, float] = {}
+                try:
+                    if today.get("inv_pv_kwh_json"):
+                        per_inv_today_pv = {str(k): round(float(v), 2) for k, v in json.loads(today["inv_pv_kwh_json"]).items()}
+                    if today.get("inv_load_kwh_json"):
+                        per_inv_today_load = {str(k): round(float(v), 2) for k, v in json.loads(today["inv_load_kwh_json"]).items()}
+                except Exception:
+                    pass
+                rows_30_inv = conn.execute(
+                    "SELECT inv_pv_kwh_json, inv_load_kwh_json FROM daily_totals WHERE record_date >= date(?, '-29 days')",
+                    (today_str,),
+                ).fetchall()
+                for r30 in rows_30_inv:
+                    try:
+                        if r30[0]:
+                            for k, v in json.loads(r30[0]).items():
+                                per_inv_30d_pv[str(k)] = round(per_inv_30d_pv.get(str(k), 0.0) + float(v), 2)
+                        if r30[1]:
+                            for k, v in json.loads(r30[1]).items():
+                                per_inv_30d_load[str(k)] = round(per_inv_30d_load.get(str(k), 0.0) + float(v), 2)
+                    except Exception:
+                        pass
+
                 return {
                     "today": today,
                     "last_30d": dict(row_30) if row_30 else {},
                     "all_time": dict(row_all) if row_all else {},
+                    "per_inv_today_pv_kwh": per_inv_today_pv,
+                    "per_inv_30d_pv_kwh": per_inv_30d_pv,
+                    "per_inv_today_load_kwh": per_inv_today_load,
+                    "per_inv_30d_load_kwh": per_inv_30d_load,
                     "records": {
                         "peak_pv_w": round(float(rec_peak_pv["max_pv_w"] or 0), 0) if rec_peak_pv else 0,
                         "peak_pv_date": rec_peak_pv["record_date"] if rec_peak_pv else "--",
@@ -990,5 +1059,60 @@ class Database:
                         "high_grid_date": rec_high_grid["record_date"] if rec_high_grid else "--",
                     },
                 }
+            finally:
+                conn.close()
+
+    def get_db_size_mb(self) -> float:
+        """Return total SQLite database size (including WAL/SHM if present) in MB."""
+        total = 0
+        for suffix in ("", "-wal", "-shm"):
+            p = Path(str(self.db_path) + suffix)
+            try:
+                if p.exists():
+                    total += p.stat().st_size
+            except Exception:
+                pass
+        return round(total / (1024.0 * 1024.0), 2)
+
+    def prune_old_trends(
+        self,
+        older_than_days: Optional[int] = None,
+        trim_oldest_days: Optional[int] = None,
+    ) -> int:
+        """
+        Safely prune high-resolution 15s `trend_samples` without EVER touching
+        `hourly_totals` or `daily_totals` (long-term energy history is always preserved).
+        Always retains at least the most recent 7 days of high-res trends.
+        """
+        with self._lock:
+            conn = self._connect()
+            try:
+                safe_floor = (datetime.now() - timedelta(days=7)).strftime("%Y-%m-%d %H:%M:%S")
+                cutoff: Optional[str] = None
+                if older_than_days and int(older_than_days) > 0:
+                    days = max(7, int(older_than_days))
+                    cutoff = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+                elif trim_oldest_days and int(trim_oldest_days) > 0:
+                    row = conn.execute("SELECT MIN(ts) FROM trend_samples").fetchone()
+                    min_ts = row[0] if row else None
+                    if not min_ts:
+                        return 0
+                    try:
+                        min_dt = datetime.fromisoformat(str(min_ts)[:19])
+                    except ValueError:
+                        return 0
+                    cand = (min_dt + timedelta(days=int(trim_oldest_days))).strftime("%Y-%m-%d %H:%M:%S")
+                    cutoff = min(cand, safe_floor)
+                if not cutoff:
+                    return 0
+                cur = conn.execute("DELETE FROM trend_samples WHERE ts < ?", (cutoff,))
+                deleted = int(cur.rowcount or 0)
+                conn.commit()
+                if deleted > 0:
+                    try:
+                        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                    except Exception:
+                        pass
+                return deleted
             finally:
                 conn.close()

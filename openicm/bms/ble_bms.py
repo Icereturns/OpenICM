@@ -344,9 +344,14 @@ async def scan_ble_bms_devices(timeout: float = 6.0) -> List[Dict[str, Any]]:
             any(u in uuids for u in (JK_SERVICE_UUID, DALY_SERVICE_UUID, JBD_SERVICE_UUID))
             or addr_up.startswith("40:16:")
             or addr_up.startswith("40:17:")
+            or addr_up.startswith("C8:47:8C:")
             or any(
                 k in name.upper()
-                for k in ("JK-", "JK_", "JIKONG", "DALY", "DL-", "BMS", "JBD", "XIAOXIANG", "OVERKILL", "LITIME", "REDODO", "POWERQUEEN", "SEPLOS", "SOK", "ANT")
+                for k in (
+                    "JK-", "JK_", "JIKONG", "DALY", "DL-", "BMS", "JBD", "XIAOXIANG",
+                    "OVERKILL", "LITIME", "REDODO", "POWERQUEEN", "SEPLOS", "SOK",
+                    "ANT", "VICTRON", "SMART", "BATTERY", "LIFEPO", "SOLAR", "PYLON",
+                )
             )
         )
         rssi_val = getattr(adv, "rssi", None)
@@ -433,7 +438,9 @@ class BluetoothBMSDriver(BMSDriver):
             if pos != -1 and len(buf) - pos >= 210:
                 done_ev.set()
 
-        async with BleakClient(self.mac_address, timeout=10.0) as client:
+        client = BleakClient(self.mac_address, timeout=10.0)
+        await client.connect()
+        try:
             await client.start_notify(JK_CHAR_UUID, _on_notify)
             # Send Device Info (0x97) wake-up first — required by JK BLE firmwares before 0x96 replies
             await client.write_gatt_char(JK_CHAR_UUID, JK_BLE_REQ_DEVICE_INFO, response=False)
@@ -443,7 +450,16 @@ class BluetoothBMSDriver(BMSDriver):
                 await asyncio.wait_for(done_ev.wait(), timeout=4.5)
             except asyncio.TimeoutError:
                 pass
-            await client.stop_notify(JK_CHAR_UUID)
+            try:
+                await client.stop_notify(JK_CHAR_UUID)
+            except Exception:
+                pass
+            await asyncio.sleep(0.3)
+        finally:
+            try:
+                await asyncio.wait_for(client.disconnect(), timeout=4.0)
+            except Exception:
+                pass
 
         parsed = parse_jk_ble_cell_info(bytes(buf))
         tel = BMSTelemetry(
@@ -475,17 +491,30 @@ class BluetoothBMSDriver(BMSDriver):
                 if len(chunk) == 13 and chunk[0] == 0xA5:
                     frames.append(chunk)
 
-        async with BleakClient(self.mac_address, timeout=8.0) as client:
+        client = BleakClient(self.mac_address, timeout=8.0)
+        await client.connect()
+        try:
             await client.start_notify(DALY_NOTIFY_UUID, _on_notify)
-            for cmd in (0x90, 0x92, 0x93, 0x95, 0x96, 0x98):
+            for cmd in (0x90, 0x92, 0x93, 0x94, 0x95, 0x96, 0x98):
                 await client.write_gatt_char(DALY_WRITE_UUID, build_daly_request(cmd), response=False)
-                await asyncio.sleep(0.25)
+                await asyncio.sleep(0.22)
             await asyncio.sleep(0.3)
-            await client.stop_notify(DALY_NOTIFY_UUID)
+            try:
+                await client.stop_notify(DALY_NOTIFY_UUID)
+            except Exception:
+                pass
+            await asyncio.sleep(0.2)
+        finally:
+            try:
+                await asyncio.wait_for(client.disconnect(), timeout=4.0)
+            except Exception:
+                pass
 
         tel = BMSTelemetry(driver=self.driver_name, name=self.name, connected=False, capacity_ah=self.capacity_ah)
         cell_data_frames: List[bytes] = []
         fallback_92_temps: List[float] = []
+        ntc_count: Optional[int] = None
+        raw_96_payloads: List[bytes] = []
         for fr in frames:
             validated = validate_daly_frame(fr)
             if not validated:
@@ -498,7 +527,6 @@ class BluetoothBMSDriver(BMSDriver):
                 tel.pack_current = soc_d["pack_current"]
                 tel.soc = soc_d["soc"]
             elif cmd == 0x92:
-                # 0x92: max temp (byte 0), min temp (byte 2), offset -40 C
                 t_max = payload[0] - 40
                 t_min = payload[2] - 40
                 if -20 <= t_max <= 85:
@@ -510,17 +538,24 @@ class BluetoothBMSDriver(BMSDriver):
                 tel.charge_mos_on = mos_d["charge_mos_on"]
                 tel.discharge_mos_on = mos_d["discharge_mos_on"]
                 tel.remaining_ah = mos_d["remaining_ah"]
+            elif cmd == 0x94:
+                # 0x94 byte 1 = number of installed temperature sensors (NTC count)
+                if 1 <= payload[1] <= 6:
+                    ntc_count = int(payload[1])
             elif cmd == 0x95:
                 cell_data_frames.append(payload)
             elif cmd == 0x96:
-                # Filter strictly to realistic battery temps (-20 C .. 85 C => raw 20..125)
-                # Rejects unused Daly sensor padding bytes (e.g. 177 -> 137 C!)
-                temps = [round(float(b - 40), 1) for b in payload[1:] if 20 <= b <= 125]
-                if temps:
-                    tel.temperatures_c = temps
-                    tel.mos_temp_c = temps[0]
+                raw_96_payloads.append(payload)
             elif cmd == 0x98:
                 tel.alarms = parse_daly_98_alarms(payload)
+        if raw_96_payloads:
+            # Respect exact installed NTC sensor count from 0x94 so unplugged T2 pins never flash phantom readings
+            p96 = raw_96_payloads[0]
+            limit = ntc_count if ntc_count is not None else 2
+            temps = [round(float(b - 40), 1) for b in p96[1 : 1 + limit] if 20 <= b <= 125]
+            if temps:
+                tel.temperatures_c = temps
+                tel.mos_temp_c = temps[0]
         if not tel.temperatures_c and fallback_92_temps:
             tel.temperatures_c = fallback_92_temps
             tel.mos_temp_c = fallback_92_temps[0]
@@ -625,6 +660,20 @@ class BluetoothBMSDriver(BMSDriver):
                 "BLE BMS %s (%s) poll failed (#%d): %s",
                 self.name, self.mac_address, self._consecutive_failures, short_err,
             )
+            # Clear any orphaned BlueZ zombie link on timeout or repeated "not found" so JK/Daly resumes advertising
+            if sys.platform.startswith("linux") and (
+                "Timeout" in short_err
+                or ("not found" in short_err.lower() and self._consecutive_failures % 3 == 0)
+            ):
+                try:
+                    subprocess.run(
+                        ["bluetoothctl", "disconnect", self.mac_address],
+                        timeout=4.0,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                except Exception:
+                    pass
             # Hold last valid readings across brief transient BLE hiccups (up to 3 misses / 120s)
             # so dashboard & BMS tiles never flash to 0 between round-robin cycles.
             if (

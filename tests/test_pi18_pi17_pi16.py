@@ -64,7 +64,10 @@ def test_hardware_catalog_families_and_capabilities():
 
     cat = get_catalog_payload()
     fam_ids = [f["id"] for f in cat["families"]]
-    assert fam_ids == ["voltronic_pi30max", "voltronic_pi30", "voltronic_pi18", "voltronic_pi17", "voltronic_pi16"]
+    assert fam_ids == [
+        "voltronic_pi30max", "voltronic_pi30", "voltronic_pi18", "voltronic_pi17", "voltronic_pi16",
+        "deye_modbus", "growatt_modbus",
+    ]
 
     # MKS2-11000 Twin supports Dual MPPT, Dual AC Output, RGB LED — NOT grid feed-in
     mks2 = get_model_spec("mks2_11000")

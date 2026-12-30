@@ -103,8 +103,11 @@ export DEBIAN_FRONTEND=noninteractive
 id -u openicm >/dev/null 2>&1 || useradd -r -m -s /usr/sbin/nologin -G dialout,plugdev,bluetooth openicm
 
 apt-get update -qq
-apt-get install -y -qq --no-install-recommends python3-venv python3-pip avahi-daemon curl bluetooth bluez
+apt-get install -y -qq --no-install-recommends python3-venv python3-pip avahi-daemon curl bluetooth bluez ca-certificates gnupg
 usermod -aG bluetooth openicm || true
+
+# Pre-install Tailscale (idle & unconnected until user opts in via Settings -> Remote Access)
+curl -fsSL https://tailscale.com/install.sh | sh || true
 
 # Create virtual environment and install OpenICM requirements
 python3 -m venv /opt/openicm/.venv

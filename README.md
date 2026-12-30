@@ -1,8 +1,8 @@
 # OpenICM — Open-Source Inverter & Battery Controller
 
-**OpenICM** is a 100% free, open-source (MIT) clean-room replacement for legacy Centurion Solar ICM, built for **Raspberry Pi** and **Linux** with a modern touch-friendly web interface. No license keys, no expiration dates, and no cloud dependency.
+**OpenICM** is a 100% free, open-source (**GNU GPL v3.0**) clean-room replacement for legacy Centurion Solar ICM, built for **Raspberry Pi** and **Linux** with a modern touch-friendly web interface. No license keys, no expiration dates, and no cloud dependency.
 
-*Directed by **Russ Edusei** · Authored by **Gemini** · MIT License*
+*Directed by **Russ Edusei** · Authored by **Gemini** · GNU General Public License v3.0*
 
 ---
 
@@ -95,11 +95,11 @@ uvicorn openicm.main:app --host 0.0.0.0 --port 8080
 ### First-Time Setup in the Web Browser
 1. Open `http://<device-ip>:8080` in any browser.
 2. Go to **Settings & Import**:
-   - Click **Scan & Auto-Bind Serial #** (auto-detects your inverter protocol, probable model, and pins each unit by hardware serial number), **or** click any **Protocol Family** button (**PI30MAX**, **PI30**, **PI18**, **PI17**, **PI16**) to pick your exact inverter from the searchable model catalog.
+   - Click **Scan & Auto-Bind Serial #** (auto-detects your inverter protocol, probable model, and pins each unit by hardware serial number), **or** click any **Protocol Family** button (**PI30MAX**, **PI30**, **PI18**, **PI17**, **PI16**, **Deye (Beta)**, **Growatt (Beta)**) to pick your exact inverter from the searchable model catalog.
    - Set your **Timezone** (automatic DST / BST ↔ GMT switching).
    - *(Optional)* Add **1–16+ BMS packs** via **RS485/USB** (Daly, JK BMS, Pylontech, Seplos/Pace, Victron VE.Direct) or **Raspberry Pi Built-in Bluetooth BLE** (click **Scan Bluetooth BMSs** to discover nearby JK, Daly, or JBD/Overkill/LiTime packs), or use the built-in **Amber Capacity Used (Ah)** Coulomb counter on the **Battery & BMS** tab.
    - *(Optional)* Configure **Octopus Energy (UK)** or **Open Generic JSON API (Worldwide)** on the **Schedule & Tariffs** tab.
-   - *(Optional)* Create **User Accounts** (**Administrator**, **Regular User**, **Viewer**) for wall-mounted house tablets or family access.
+   - *(Optional)* Create **User Accounts** (**Administrator**, **Regular User**, **Viewer** — Dashboard, Power Flow & History) and enable **Remote Access (Tailscale)** in **Settings & Import** for encrypted remote access without opening router ports.
 
 ---
 
@@ -120,11 +120,13 @@ When a new OpenICM release comes out, you don't need to reinstall:
   - **PI18:** InfiniSolar V / V II / V IV, MPP Solar MPI Hybrid / LVX6048, EASun iGrid SV, FSP PowerManager Hybrid
   - **PI17:** InfiniSolar 10kW / 15kW 3-Phase, InfiniSolar E / Super / Plus, MPP Solar MPI 10K/15K
   - **PI16:** InfiniSolar 3kW Plus / 10kW Classic, Voltronic Sunny Classic Hybrid
+  - **Deye / SunSynk / Sol-Ark (Beta, Modbus RTU):** Deye SUN-5K / 8K / 12K–16K SG04LP1 / SG04LP3, SunSynk, Sol-Ark
+  - **Growatt (Beta, Modbus RTU):** Growatt SPF 5000 ES, SPH 6000
 - **BMS Protocols:** Daly BMS (RS485/UART & **Bluetooth BLE**), JK BMS (RS485/UART & **Bluetooth BLE**), JBD / Overkill Solar / Xiaoxiang / LiTime / Redodo (**Bluetooth BLE**), Pylontech (RS232), Seplos / Pace / Narada / Shoto (RS485), Victron BMV / SmartShunt (VE.Direct)
-- **Integrations:** Octopus Energy API (UK), Generic JSON Tariff API (Worldwide), MQTT (with Home Assistant Auto-Discovery & legacy ICM topic compatibility), EmonCMS
+- **Integrations:** Octopus Energy API (UK), Generic JSON Tariff API (Worldwide), MQTT (with Home Assistant Auto-Discovery, Energy Dashboard daily kWh sensors, BMS pack telemetry & legacy ICM topic compatibility), EmonCMS, Tailscale Remote Access
 
 ---
 
 ## License
 
-MIT License — see [LICENSE](LICENSE). Free to use, modify, and share with the solar community.
+GNU General Public License v3.0 — see [LICENSE](LICENSE). OpenICM is free software: you may use, modify, and share improvements under the same copyleft license so it remains free for the community.

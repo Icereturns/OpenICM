@@ -1,5 +1,31 @@
 # OpenICM Changelog
 
+## v2.0.0 (2026-12-30)
+### New Features
+- **Dashboard 2 — Live Animated Power Flow Tab:** Added a dedicated **Power Flow** tab (accessible to both full users and **Viewer** accounts) with a light-theme-first animated SVG diagram, a stylized cartoon illustration matching your active inverter family in the center, and live flows between **Solar PV**, **Utility Grid**, **Generator** (shown automatically on Dual AC Input models), **Battery Bank** (with live SOC fill and BMS pack count), and **Home Load**. Home Load flow pulses match the color of the active source (**Orange** Solar, **Green** Battery, **Red** Grid) and intersperse when the inverter blends multiple sources. Tapping any node opens its Deep-Stats modal.
+- **Larger, More Readable Navigation Bar & Expanded Viewer Role:** Enlarged top navigation icons (`34×34 px`) and stacked multi-word tab labels onto two larger lines (`Power / Flow`, `Schedule / & Tariffs`, `Inverters / & Alarms`, `Battery / & BMS`, `Settings / & Import`), moved **History** to the 3rd tab, and granted **Viewer** accounts access to **Dashboard**, **Power Flow**, and **History** (with improved top spacing).
+- **Dashboard Live Power Flow Chart Style Picker:** Added a Chart Type selector (`Line Graph`, `Area`, `Grouped Bar`, `Stacked Bar`) to the Dashboard's Live Power Flow chart with matching shaded legend swatches.
+- **Streamlined History Tab, Custom Calendar & 12-Metric 24-Hour Checklist:**
+  - Ordered timeframe buttons in ascending span order: **Week** (7d), **Month** (30d), **Quarter** (90d daily bars), **Year** (12m), and **All Time**, with an **Off-Grid %** & daily average summary pill and stacked **bold `kWh`** + regular `(Ah)` color-coded summary tiles.
+  - Replaced the browser date popup with a custom calendar popover (centered quick-select year pills for current + previous 4 years, zero future dates, and `◀ / ▶` day stepping).
+  - Replaced the 24-hour metric buttons with a multi-select **Metrics** checkbox dropdown covering all 12 logged series (**Solar PV, Battery, Grid, Home Load Power/Energy**, plus **Battery SOC %, Battery V/A, Grid V/A, Solar V/A, and Inverter Temp**) with automatic dual Y-axis plotting and `1h–24h` zoom/pan sliders.
+- **Deye / SunSynk / Sol-Ark (Beta) & Growatt (Beta) Modbus RTU Support:** Added a zero-dependency Modbus RTU transport (`openicm/drivers/modbus_rtu.py`) and read/control drivers for **Deye / SunSynk / Sol-Ark** (`deye_modbus.py`) and **Growatt SPF/SPH** (`growatt_modbus.py`) inverters.
+- **Unified `kWh` & `Ah` Display + Per-Inverter Solar & Load Totals:** Added paired `kWh (Ah)` / `Ah (kWh)` conversions (using live battery voltage) across Deep-Stats modals, the Battery & BMS tab, History summaries, and Power Flow, plus per-inverter **Today** and **30-Day Running Total** kWh (Ah) tracking for both Solar PV and Home Load.
+- **Remote Access (Tailscale), Key-Expiry Banner & Login Rate-Limiting:** Pre-installed Tailscale (idle until opted in) in Raspberry Pi SD card images, added a guided **Remote Access (Tailscale)** card in Settings (*Go to Tailscale*, one-click install/connect/disconnect, auto-detect approval, Copy Remote URL, and key-expiry countdown), added a mandatory-action **blue Dashboard banner** (`≤ 14 days` until key expiry, visible to both Admins and Viewers), and added login brute-force rate-limiting (5 failed attempts → 60-second lockout).
+- **Two-Section Bluetooth BLE Scanner:** Grouped BLE scan results into **Likely Home Energy / Battery Devices** on top and **Other Bluetooth Devices** demoted underneath (still selectable if needed).
+- **Expanded MQTT & Home Assistant Auto-Discovery:** Added Home Assistant **Energy Dashboard** daily `total_increasing` kWh sensors (`openicm/energy`), BMS bank and per-pack telemetry (`openicm/bms`, `openicm/bms/pack_N`), and Raspberry Pi CPU temperature.
+- **System Temperatures History Sliders:** Added `1d–30d` Scale and Scan Window sliders on the System Temperatures chart, larger data point markers for single-day readings, cell NTC temperature priority over MOSFET temp, and a one-time startup cleanup clearing historical `> 70°C` battery temperature spikes.
+- **SD Card Storage Monitor & Safe Auto-Trim:** Added hourly free-space monitoring with a Settings storage/DB readout, an optional **High-Res 15s Trend Retention** setting (Keep Forever / 1 Year / 90 Days), a low-space Dashboard notice (`< 1 GB` free), and automatic oldest-30-day `trend_samples` trimming below `500 MB` free while preserving `hourly_totals` and `daily_totals` permanently.
+
+### Fixes & Licensing
+- **Inverter Card "Comms Via Parallel" Layout:** Top-aligned the work-mode pill and USB status dot and placed `comms via` + a separate `Parallel` pill cleanly underneath when reading via the parallel bus so the card header never overflows.
+- **Settings Timezone Row Alignment:** Moved `Auto (Use Browser Timezone)` directly into the Timezone dropdown underneath `Auto (Raspberry Pi System Timezone)` and aligned all form controls evenly.
+- **Battery SOC Startup Flash Fix:** Deferred publishing `latest_telemetry` until after `soc_tracker.update()` completes and added a `Waiting for accurate battery...` state in Green BMS mode until the first live BMS packet arrives.
+- **Bluetooth BLE BMS Connection Cleanup & Daly NTC Filter:** Added explicit `stop_notify()` + `0.3s` pause + `client.disconnect()` in `try/finally` blocks, automatic `bluetoothctl disconnect <MAC>` cleanup for stale BlueZ links on Linux, and Daly `0x94` installed NTC sensor-count slicing to ignore unconnected phantom temperature channels.
+- **License Changed to GNU GPL v3.0:** Switched from MIT to **GNU General Public License v3.0** (`LICENSE`, `README.md`, and Built-in About/Help Guide) and refreshed the Built-in Help Guide for v2.0.0.
+
+---
+
 ## v1.6.8 (2026-12-29)
 ### New Features & Fixes
 - **Fixed Watchdog 60-Second Restart Loop When Login Is Enabled (`scripts/watchdog.sh`, `/api/health`):** Added a public unauthenticated `/api/health` endpoint and pointed `openicm-watchdog.service` to it (with a 20-second startup grace period) so enabling User Accounts never triggers `401 Unauthorized` watchdog restarts.
