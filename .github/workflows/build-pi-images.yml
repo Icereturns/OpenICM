@@ -58,15 +58,6 @@ jobs:
           sha256sum "${OUT_NAME}.xz" > "${OUT_NAME}.xz.sha256"
           ls -lh "${OUT_NAME}.xz" "${OUT_NAME}.xz.sha256"
 
-      - name: Upload Image as Workflow Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: OpenICM-${{ steps.meta.outputs.tag }}-Pi-${{ steps.meta.outputs.label }}
-          path: |
-            OpenICM-*.img.xz
-            OpenICM-*.img.xz.sha256
-          retention-days: 30
-
       - name: Attach Image to GitHub Release (if release exists)
         if: github.event_name == 'release' || github.event.inputs.release_tag != ''
         env:
