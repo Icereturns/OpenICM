@@ -1371,7 +1371,7 @@ body.theme-dark .learned-cap-box span { color: #fcd34d; }
   border-radius: 18px;
   padding: 10px;
 }
-[data-theme="dark"] .pf-stage {
+body.theme-dark .pf-stage {
   background: radial-gradient(circle at 50% 45%, #1e293b 0%, #0f172a 100%);
 }
 .pf-svg { width: 100%; max-width: 1120px; height: auto; display: block; }
@@ -1385,14 +1385,14 @@ body.theme-dark .learned-cap-box span { color: #fcd34d; }
 .pf-box-batt { fill: #ecfdf5; stroke: #10b981; }
 .pf-box-load { fill: #f5f3ff; stroke: #7c3aed; }
 .pf-box-hub { fill: #ffffff; stroke: #38bdf8; stroke-width: 2.4; }
-[data-theme="dark"] .pf-box { fill: #1e293b; }
-[data-theme="dark"] .pf-box-solar { fill: #292014; stroke: #f59e0b; }
-[data-theme="dark"] .pf-box-grid { fill: #2b1417; stroke: #f87171; }
-[data-theme="dark"] .pf-box-gen { fill: #2a1a10; stroke: #fb923c; }
-[data-theme="dark"] .pf-box-aux { fill: #1b1e38; stroke: #818cf8; }
-[data-theme="dark"] .pf-box-batt { fill: #0f2922; stroke: #34d399; }
-[data-theme="dark"] .pf-box-load { fill: #1f1933; stroke: #a78bfa; }
-[data-theme="dark"] .pf-box-hub { fill: #162235; stroke: #38bdf8; }
+body.theme-dark .pf-box { fill: #1e293b; }
+body.theme-dark .pf-box-solar { fill: #292014; stroke: #f59e0b; }
+body.theme-dark .pf-box-grid { fill: #2b1417; stroke: #f87171; }
+body.theme-dark .pf-box-gen { fill: #2a1a10; stroke: #fb923c; }
+body.theme-dark .pf-box-aux { fill: #1b1e38; stroke: #818cf8; }
+body.theme-dark .pf-box-batt { fill: #0f2922; stroke: #34d399; }
+body.theme-dark .pf-box-load { fill: #1f1933; stroke: #a78bfa; }
+body.theme-dark .pf-box-hub { fill: #162235; stroke: #38bdf8; }
 .pf-lbl { fill: #64748b; font-size: 13px; font-weight: 800; letter-spacing: 0.07em; }
 .pf-lbl-solar { fill: #b45309; }
 .pf-lbl-grid { fill: #b91c1c; }
@@ -1400,22 +1400,22 @@ body.theme-dark .learned-cap-box span { color: #fcd34d; }
 .pf-lbl-aux { fill: #4338ca; }
 .pf-lbl-batt { fill: #047857; }
 .pf-lbl-load { fill: #6d28d9; }
-[data-theme="dark"] .pf-lbl-solar { fill: #fbbf24; }
-[data-theme="dark"] .pf-lbl-grid { fill: #f87171; }
-[data-theme="dark"] .pf-lbl-gen { fill: #fb923c; }
-[data-theme="dark"] .pf-lbl-aux { fill: #a5b4fc; }
-[data-theme="dark"] .pf-lbl-batt { fill: #34d399; }
-[data-theme="dark"] .pf-lbl-load { fill: #c4b5fd; }
+body.theme-dark .pf-lbl-solar { fill: #fbbf24; }
+body.theme-dark .pf-lbl-grid { fill: #f87171; }
+body.theme-dark .pf-lbl-gen { fill: #fb923c; }
+body.theme-dark .pf-lbl-aux { fill: #a5b4fc; }
+body.theme-dark .pf-lbl-batt { fill: #34d399; }
+body.theme-dark .pf-lbl-load { fill: #c4b5fd; }
 .pf-lbl-badge { fill: #047857; font-size: 13px; font-weight: 700; }
-[data-theme="dark"] .pf-lbl-badge { fill: #6ee7b7; }
+body.theme-dark .pf-lbl-badge { fill: #6ee7b7; }
 .pf-val { fill: #0f172a; font-size: 29px; font-weight: 800; }
-[data-theme="dark"] .pf-val { fill: #f8fafc; }
+body.theme-dark .pf-val { fill: #f8fafc; }
 .pf-meta { fill: #475569; font-size: 14.5px; font-weight: 600; }
 .pf-meta-sub { font-size: 13.5px; fill: #64748b; }
-[data-theme="dark"] .pf-meta { fill: #cbd5e1; }
-[data-theme="dark"] .pf-meta-sub { fill: #94a3b8; }
+body.theme-dark .pf-meta { fill: #cbd5e1; }
+body.theme-dark .pf-meta-sub { fill: #94a3b8; }
 .pf-hub-mode { fill: #0284c7; font-size: 15px; font-weight: 800; letter-spacing: 0.04em; }
-[data-theme="dark"] .pf-hub-mode { fill: #38bdf8; }
+body.theme-dark .pf-hub-mode { fill: #38bdf8; }
 .pf-batt-pct { fill: #ffffff; font-size: 15px; font-weight: 800; paint-order: stroke; stroke: rgba(15,23,42,0.55); stroke-width: 3px; stroke-linejoin: round; }
 .pf-track { fill: none; stroke: rgba(148,163,184,0.34); stroke-width: 10; stroke-linecap: round; }
 .pf-flow { fill: none; stroke-width: 6; stroke-linecap: round; stroke-dasharray: 12 14; opacity: 0; transition: opacity 0.25s ease; }
@@ -1427,6 +1427,8 @@ body.theme-dark .learned-cap-box span { color: #fcd34d; }
 .pf-flow-gen { stroke: #ea580c; }
 .pf-flow-aux { stroke: #6366f1; }
 .pf-flow-batt { stroke: #10b981; }
+.pf-flow-batt-solar { stroke: #f59e0b; }
+.pf-flow-batt-grid { stroke: #ef4444; }
 .pf-flow-load-solar { stroke: #f59e0b; }
 .pf-flow-load-batt { stroke: #10b981; }
 .pf-flow-load-grid { stroke: #ef4444; }

@@ -28,6 +28,43 @@ class _SharedBleLoop:
         self._next_allowed_mono: float = 0.0
         self._in_progress_streak: int = 0
         self._last_bt_reset_mono: float = 0.0
+        self._resets_today: int = 0
+        self._resets_date: str = ""
+        self._all_offline_rounds: int = 0
+
+    def get_resets_today(self) -> int:
+        from datetime import date
+        today = date.today().isoformat()
+        if self._resets_date != today:
+            self._resets_date = today
+            self._resets_today = 0
+        return self._resets_today
+
+    def _increment_resets_today(self) -> None:
+        from datetime import date
+        today = date.today().isoformat()
+        if self._resets_date != today:
+            self._resets_date = today
+            self._resets_today = 0
+        self._resets_today += 1
+
+    def report_bank_round(self, total_ble: int, connected_ble: int) -> bool:
+        """
+        Called after each BMS poll round. If ALL configured BLE packs are offline
+        for 2 consecutive full rounds (e.g. BlueZ Busy 0x0a), trigger automatic
+        bluetooth.service restart (with a 15-minute cooldown).
+        """
+        if total_ble <= 0:
+            self._all_offline_rounds = 0
+            return False
+        if connected_ble > 0:
+            self._all_offline_rounds = 0
+            return False
+        self._all_offline_rounds += 1
+        if self._all_offline_rounds >= 2:
+            self._all_offline_rounds = 0
+            return self._maybe_recover_bluez(min_cooldown_sec=900.0, reason="all BLE BMS packs offline")
+        return False
 
     def _ensure_started(self) -> asyncio.AbstractEventLoop:
         with self._init_lock:
@@ -48,25 +85,35 @@ class _SharedBleLoop:
                 self._thread = t
             return self._loop
 
-    def _maybe_recover_bluez(self) -> None:
+    def _maybe_recover_bluez(self, min_cooldown_sec: float = 900.0, reason: str = "BlueZ InProgress/Timeout") -> bool:
         if not sys.platform.startswith("linux"):
-            return
+            return False
         now = time.monotonic()
-        if now - self._last_bt_reset_mono < 120.0:
-            return
+        if self._last_bt_reset_mono > 0.0 and (now - self._last_bt_reset_mono) < min_cooldown_sec:
+            return False
         self._last_bt_reset_mono = now
         self._in_progress_streak = 0
-        logger.warning("Multiple consecutive BlueZ InProgress/Timeout errors — attempting bluetooth service recovery")
+        self._increment_resets_today()
+        logger.warning(
+            "BLE recovery triggered (%s) — restarting bluetooth service (resets today: %d)",
+            reason,
+            self._resets_today,
+        )
         try:
             subprocess.run(
-                ["bash", "-c", "sudo systemctl restart bluetooth 2>/dev/null || sudo hciconfig hci0 reset 2>/dev/null || true"],
+                [
+                    "bash",
+                    "-c",
+                    "sudo -n systemctl restart bluetooth 2>/dev/null || sudo -n hciconfig hci0 reset 2>/dev/null || true",
+                ],
                 timeout=12.0,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
             self._next_allowed_mono = time.monotonic() + 4.0
+            return True
         except Exception:
-            pass
+            return False
 
     def run(self, coro: Coroutine[Any, Any, _T], timeout: float = 20.0) -> _T:
         loop = self._ensure_started()
@@ -81,15 +128,15 @@ class _SharedBleLoop:
                 try:
                     res = await asyncio.wait_for(coro, timeout=inner_timeout)
                     self._in_progress_streak = 0
-                    self._next_allowed_mono = time.monotonic() + 1.5
+                    self._next_allowed_mono = time.monotonic() + 2.5
                     return res
                 except Exception as exc:
                     msg = str(exc)
                     if isinstance(exc, asyncio.TimeoutError) or "InProgress" in msg or "Timeout" in type(exc).__name__:
                         self._in_progress_streak += 1
-                        self._next_allowed_mono = time.monotonic() + 3.0
+                        self._next_allowed_mono = time.monotonic() + 3.5
                     else:
-                        self._next_allowed_mono = time.monotonic() + 1.5
+                        self._next_allowed_mono = time.monotonic() + 2.5
                     raise
 
         fut = asyncio.run_coroutine_threadsafe(_serialized(), loop)
@@ -369,6 +416,16 @@ async def scan_ble_bms_devices(timeout: float = 6.0) -> List[Dict[str, Any]]:
     return results
 
 
+def get_ble_resets_today() -> int:
+    """Return number of automatic Bluetooth service restarts performed today."""
+    return _SHARED_BLE.get_resets_today()
+
+
+def report_ble_bank_round(total_ble: int, connected_ble: int) -> bool:
+    """Report a completed BLE bank poll round to trigger auto-recovery if all BLE packs drop offline."""
+    return _SHARED_BLE.report_bank_round(total_ble, connected_ble)
+
+
 def scan_ble_bms_devices_sync(timeout: float = 6.0) -> List[Dict[str, Any]]:
     """Run BLE scan serialized on the shared BLE event loop with a hard timeout so it never collides with polling."""
     return _SHARED_BLE.run(scan_ble_bms_devices(timeout=timeout), timeout=max(15.0, float(timeout) + 10.0))
@@ -399,13 +456,13 @@ class BluetoothBMSDriver(BMSDriver):
         self.paused_until_mono: float = 0.0
 
     def configure_round_robin(self, total_ble_packs: int, slot_index: int) -> None:
-        """Auto-scale poll interval & stagger startup across multi-pack BLE banks to prevent BlueZ thrashing."""
+        """Auto-scale poll interval & stagger startup across multi-pack BLE banks to prevent BlueZ Busy (0x0a)."""
         n = max(1, int(total_ble_packs))
         base = max(15.0, float(self.cfg.get("ble_poll_interval_sec", 15.0)))
-        self.poll_interval_sec = max(base, n * 7.0)
-        # Stagger initial polls by 5s per pack so all packs don't hit BlueZ at once
+        self.poll_interval_sec = max(base, n * 10.0)
+        # Stagger initial polls by 6s per pack so all packs don't hit BlueZ at once
         if slot_index > 0:
-            self._last_poll_mono = time.monotonic() - self.poll_interval_sec + (slot_index * 5.0)
+            self._last_poll_mono = time.monotonic() - self.poll_interval_sec + (slot_index * 6.0)
 
     def connect(self) -> None:
         # Round-robin driver connects on-demand during poll() and immediately releases

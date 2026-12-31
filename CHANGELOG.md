@@ -1,5 +1,22 @@
 # OpenICM Changelog
 
+## v2.0.1 (2026-12-31)
+### Fixes & Improvements
+- **Bluetooth BLE Multi-Pack Reliability (`Failed to disconnect device: Busy 0x0a`):**
+  - Increased multi-pack BLE pacing (`2.5s` inter-connect cooldown, `n × 10s` round-robin cycle) so BlueZ finishes GATT teardown cleanly between packs.
+  - Added automatic `bluetooth.service` recovery when all configured BLE packs drop offline for 2 consecutive poll rounds (with a 15-minute cooldown and automatic `/etc/sudoers.d/openicm-bluetooth` setup on Linux).
+  - Added a discreet **`BT resets today: N`** badge in Settings → BMS Bank so you can track daily Bluetooth auto-recoveries.
+- **Smooth Coulomb SOC Hold During Brief BMS Dropouts:** When Green BMS mode temporarily loses Bluetooth/RS485 comms (up to 30 minutes), OpenICM integrates from the last known real BMS SOC using live inverter battery amps instead of snapping to the inaccurate voltage estimate.
+- **Full Original Manie's ICC Migration (`Solar.db` + `GridTimes.ini`):** Added fallbacks in `openicm/importer.py` for ICC's `DAILY_TOTALS.GRID_KWH_USED`, `HOURLY_TOTALS`, and `MINUTE_VALUES` tables, and updated `scripts/migrate_from_icm.sh` / `scripts/stop_legacy_icm.sh` to auto-detect `~/ICC/Solar.db` and stop `RunICC`, `ICC/Watchdog`, `ICC`, and `ICC-GPIO`.
+- **Source-Colored & Blended Battery Charging Flow + Grid Bypass Accuracy:** Updated the Power Flow diagram so Battery charging uses **Orange** (Solar), **Red** (Grid), or **Orange + Red interspersed** pills flowing downward, **Green** upward when discharging, and routes **Red** straight through Grid → Home Load during Grid Bypass/Line mode when Solar is charging the battery.
+- **Power Flow Dark Theme Fix:** Updated Power Flow dark-mode selectors to `body.theme-dark` so the canvas and cards switch cleanly in Dark Theme.
+- **Battery Live Time-to-Empty / Time-to-Full:** Added live **`~Xh Ym to empty`** / **`~Xh Ym to full`** to both the Battery KPI breathing indicator and the Battery Deep Statistics modal.
+- **Unified Scheduler Labels:** Replaced `Control: Disabled` and mismatched `Tariff: Schedule` with **`Scheduler: Off`**, **`Scheduler: Timed`**, live tariff rates, and **`Override: ...`** across both the top header pill and the Power Flow Grid tile.
+- **Alarm History Device Column & BMS Labels:** Renamed the 2nd Alarm History column from `Inv` to **`Device`** and formatted BMS alarms cleanly as **`BMS N`** instead of `Inv -N`.
+- **Tailscale & Mobile Web App Polish:** Renamed the Pi install button to **`Install Tailscale on Raspberry Pi`**, added an OS-detected Tailscale App Store / Google Play / Desktop download button, added `<link rel="shortcut icon">` + `/favicon.ico` for older Android 9/10 tablets, added a zero-nag **`Install App`** pill (`beforeinstallprompt` on Android/Desktop, Safari hint on iOS/iPadOS), and added iPhone/iPad Safari instructions to Help Guide Section 7.
+
+---
+
 ## v2.0.0 (2026-12-30)
 ### New Features
 - **Dashboard 2 — Live Animated Power Flow Tab:** Added a dedicated **Power Flow** tab (accessible to both full users and **Viewer** accounts) with a light-theme-first animated SVG diagram, a stylized cartoon illustration matching your active inverter family in the center, and live flows between **Solar PV**, **Utility Grid**, **Generator** (shown automatically on Dual AC Input models), **Battery Bank** (with live SOC fill and BMS pack count), and **Home Load**. Home Load flow pulses match the color of the active source (**Orange** Solar, **Green** Battery, **Red** Grid) and intersperse when the inverter blends multiple sources. Tapping any node opens its Deep-Stats modal.

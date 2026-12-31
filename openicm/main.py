@@ -24,7 +24,13 @@ from openicm import __version__
 from openicm.auth import AuthManager, SESSION_COOKIE_NAME
 from openicm.automation import AutomationEngine, resolve_local_now
 from openicm.bms.base import BMSDriver, BMSTelemetry
-from openicm.bms.ble_bms import BLEAK_AVAILABLE, BluetoothBMSDriver, scan_ble_bms_devices_sync
+from openicm.bms.ble_bms import (
+    BLEAK_AVAILABLE,
+    BluetoothBMSDriver,
+    get_ble_resets_today,
+    report_ble_bank_round,
+    scan_ble_bms_devices_sync,
+)
 from openicm.bms.daly import DalyBMSDriver
 from openicm.bms.jk_bms import JKBMSDriver
 from openicm.bms.pylontech import PylontechBMSDriver
@@ -313,6 +319,7 @@ class OpenICMRuntime:
             "ble_pack_count": len(ble_drvs),
             "paused": rem > 0.5,
             "pause_remaining_sec": int(round(rem)),
+            "resets_today": get_ble_resets_today(),
         }
 
     async def _broadcast_ws(self, payload: Dict[str, Any]) -> None:
@@ -418,6 +425,15 @@ class OpenICMRuntime:
                                 }
                                 all_bms_alarms.append(item)
                                 tel.active_alarms.append(item)
+
+                    ble_total = sum(1 for _, _, drv in self.bms_drivers if isinstance(drv, BluetoothBMSDriver))
+                    ble_online = sum(
+                        1
+                        for (_, _, drv), pd in zip(self.bms_drivers, pack_dicts)
+                        if isinstance(drv, BluetoothBMSDriver) and pd.get("connected")
+                    )
+                    if ble_total > 0:
+                        await _to_thread(report_ble_bank_round, ble_total, ble_online)
 
                     if connected_packs:
                         total_cap = sum(p.capacity_ah for p in connected_packs)
@@ -682,7 +698,11 @@ class OpenICMRuntime:
                         "|| echo 'ACTION==\"add\", SUBSYSTEM==\"usb\", ATTR{power/control}=\"on\"' "
                         "| sudo -n tee -a /etc/udev/rules.d/99-openicm-usb.rules >/dev/null 2>&1; "
                         "sudo -n udevadm control --reload-rules >/dev/null 2>&1 || true; "
-                        "for f in /sys/bus/usb/devices/*/power/control; do echo on | sudo -n tee \"$f\" >/dev/null 2>&1 || true; done"
+                        "for f in /sys/bus/usb/devices/*/power/control; do echo on | sudo -n tee \"$f\" >/dev/null 2>&1 || true; done; "
+                        "U=\"${USER:-pi}\"; "
+                        "[ -f /etc/sudoers.d/openicm-bluetooth ] "
+                        "|| (echo \"$U ALL=(root) NOPASSWD: /usr/bin/systemctl restart bluetooth, /bin/systemctl restart bluetooth, /usr/bin/hciconfig hci0 reset, /usr/sbin/hciconfig hci0 reset\" "
+                        "| sudo -n tee /etc/sudoers.d/openicm-bluetooth >/dev/null 2>&1 && sudo -n chmod 0440 /etc/sudoers.d/openicm-bluetooth >/dev/null 2>&1 || true)"
                     )
                     subprocess.run(["bash", "-c", usb_cmd], timeout=10, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 except Exception:
@@ -882,6 +902,11 @@ async def serve_index():
 @app.get("/manifest.json")
 async def serve_manifest():
     return FileResponse(str(STATIC_DIR / "manifest.json"), media_type="application/manifest+json")
+
+
+@app.get("/favicon.ico")
+async def serve_favicon():
+    return FileResponse(str(STATIC_DIR / "icons" / "icon-192.png"), media_type="image/png")
 
 
 @app.get("/sw.js")

@@ -60,6 +60,8 @@ def import_icm_database(source_db_path: Path, target_db: Database, wipe_existing
                         grid_kwh = _safe_float(d.get("TOTAL_DAY_GRID_USE"))
                         if grid_kwh == 0.0:
                             grid_kwh = sum(_safe_float(d.get(f"GRID_KWH{i}" if i > 1 else "GRID_KWH")) for i in range(1, 13))
+                        if grid_kwh == 0.0:
+                            grid_kwh = _safe_float(d.get("GRID_KWH_USED"))
                         load_kwh = _safe_float(d.get("TOTAL_LOAD_LOAD_USE"))
                         if load_kwh == 0.0:
                             load_kwh = sum(_safe_float(d.get(f"KWH_CONSUMED{i}" if i > 1 else "KWH_CONSUMED")) for i in range(1, 13))
@@ -140,7 +142,35 @@ def import_icm_database(source_db_path: Path, target_db: Database, wipe_existing
                     )
                     stats["hourly_rows"] = len(hourly_batch)
 
-                # 3. DASHTRENDS
+                # 2b. Original Manie's ICC HOURLY_TOTALS fallback (if HOURLY_TOTALS_ICC had 0 rows)
+                if stats["hourly_rows"] == 0 and "HOURLY_TOTALS" in tables:
+                    rows = src.execute("SELECT * FROM HOURLY_TOTALS").fetchall()
+                    hourly_batch = []
+                    for r in rows:
+                        d = dict(r)
+                        rec_date = str(d.get("RECORD_DATE") or "")[:10]
+                        if not rec_date:
+                            continue
+                        for h in range(24):
+                            p = _safe_float(d.get(f"PV_PRODUCED_{h}"))
+                            sc = _safe_float(d.get(f"SOLAR_CONSUMED_{h}"))
+                            g = _safe_float(d.get(f"GRID_CONSUMED_{h}"))
+                            l = sc + g
+                            if p == 0 and g == 0 and l == 0:
+                                continue
+                            hourly_batch.append((rec_date, h, round(g, 4), round(l, 4), round(p, 4), 0.0, 0.0))
+                    if hourly_batch:
+                        dst.executemany(
+                            """
+                            INSERT OR REPLACE INTO hourly_totals (
+                                record_date, hour, grid_kwh, load_kwh, pv_kwh, charge_kwh, discharge_kwh
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            hourly_batch,
+                        )
+                        stats["hourly_rows"] = len(hourly_batch)
+
+                # 3. DASHTRENDS (ICM) or MINUTE_VALUES (Original ICC)
                 if "DASHTRENDS" in tables:
                     rows = src.execute("SELECT RECORD_DATE, Grid, Load, PV, BATTERY_WATTS FROM DASHTRENDS").fetchall()
                     trend_batch = []
@@ -170,6 +200,43 @@ def import_icm_database(source_db_path: Path, target_db: Database, wipe_existing
                         trend_batch,
                     )
                     stats["trend_rows"] = len(trend_batch)
+                elif "MINUTE_VALUES" in tables:
+                    rows = src.execute("SELECT * FROM MINUTE_VALUES").fetchall()
+                    trend_batch = []
+                    for r in rows:
+                        d = dict(r)
+                        rd = str(d.get("RECORD_DATE") or "")[:10]
+                        rt = str(d.get("RECORD_TIME") or "")[:8]
+                        if not rd:
+                            continue
+                        ts = f"{rd} {rt or '00:00:00'}"
+                        load_w = _safe_float(d.get("TOTAL_ACTIVE_POWER"))
+                        pv_w = _safe_float(d.get("TOTAL_PV_WATTS"))
+                        batt_w = _safe_float(d.get("BATTERY_WATTS"))
+                        grid_w = max(0.0, load_w - pv_w + batt_w)
+                        trend_batch.append(
+                            (
+                                ts,
+                                round(grid_w, 1),
+                                round(load_w, 1),
+                                round(pv_w, 1),
+                                round(batt_w, 1),
+                                round(_safe_float(d.get("BATTERY_VOLTS")), 2),
+                                round(_safe_float(d.get("BATTERY_AMPS")), 2),
+                                round(_safe_float(d.get("BATTERY_SOC")), 1),
+                                str(d.get("WORK_MODE") or "Imported"),
+                            )
+                        )
+                    if trend_batch:
+                        dst.executemany(
+                            """
+                            INSERT OR IGNORE INTO trend_samples (
+                                ts, grid_w, load_w, pv_w, battery_w, battery_v, battery_a, battery_soc, inverter_mode
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            trend_batch,
+                        )
+                        stats["trend_rows"] = len(trend_batch)
 
                 # 4. LOGS
                 if "LOGS" in tables:

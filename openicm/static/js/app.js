@@ -84,6 +84,15 @@ function fmtAhKwh(ah, dec = 0) {
   return `${a.toFixed(dec)} Ah (${ahToKwh(a).toFixed(1)} kWh)`;
 }
 
+function fmtEtaHours(hours) {
+  if (!Number.isFinite(hours) || hours <= 0) return '';
+  if (hours > 99) return '>99h';
+  const totalMins = Math.round(hours * 60);
+  const h = Math.floor(totalMins / 60);
+  const m = totalMins % 60;
+  return h > 0 ? `~${h}h ${m}m` : `~${m}m`;
+}
+
 function formatAlarmSource(inverterId, shortForm = false) {
   const id = Number(inverterId || 0);
   if (id < 0) return shortForm ? `Bat ${Math.abs(id)}` : `Battery ${Math.abs(id)}`;
@@ -325,7 +334,7 @@ function renderStatus(data) {
   $('subStatus').textContent = `${onlineCount}/${totalCount} Online · Updated ${tel.timestamp.slice(11, 19)}`;
   $('pillMode').textContent = tel.system_mode || '--';
 
-  // Tariff / Automation Control Pill (with disabled grey-out + descriptive tooltip)
+  // Tariff / Scheduler Pill (Option B: Scheduler: Off / Scheduler: Timed / Live Tariff Rate / Override)
   const tPill = $('pillTariff');
   const autoOn = data.automation_enabled !== false;
   const dec = data.decision || {};
@@ -335,18 +344,18 @@ function renderStatus(data) {
     lastTariffTooltip = `Manual override active (${data.override.output_mode} / ${data.override.charger_mode}) until ${data.override.expires_at}`;
   } else if (!autoOn || dec.source === 'disabled') {
     tPill.classList.add('pill-disabled');
-    tPill.textContent = 'Control: Disabled';
-    lastTariffTooltip = 'Control disabled: Enable Automation Engine is unticked in Schedule & Tariffs.';
+    tPill.textContent = 'Scheduler: Off';
+    lastTariffTooltip = 'Scheduler is off: OpenICM is monitoring without changing inverter settings.';
   } else if (data.current_tariff && String(dec.source || '').startsWith('tariff')) {
     tPill.classList.remove('pill-disabled');
     tPill.textContent = `${Number(data.current_tariff.unit_rate_pence).toFixed(2)} ${data.tariff_unit || 'p/kWh'}`;
-    lastTariffTooltip = `Automation enabled: Using live dynamic tariff (${Number(data.current_tariff.unit_rate_pence).toFixed(2)} ${data.tariff_unit || 'p/kWh'}) — ${dec.reason || ''}`;
+    lastTariffTooltip = `Scheduler (Tariff API): Using live dynamic tariff (${Number(data.current_tariff.unit_rate_pence).toFixed(2)} ${data.tariff_unit || 'p/kWh'}) — ${dec.reason || ''}`;
   } else {
     tPill.classList.remove('pill-disabled');
     tPill.textContent = data.current_tariff
-      ? `Schedule (${Number(data.current_tariff.unit_rate_pence).toFixed(1)}p)`
-      : 'Tariff: Schedule';
-    lastTariffTooltip = `Automation enabled: Currently using the 48 half-hour static schedule (${dec.reason || 'Active'}).`;
+      ? `Scheduler: Timed (${Number(data.current_tariff.unit_rate_pence).toFixed(1)}p)`
+      : 'Scheduler: Timed';
+    lastTariffTooltip = `Scheduler (Timed): Using the 48 half-hour static schedule (${dec.reason || 'Active'}).`;
   }
   tPill.title = lastTariffTooltip;
 
@@ -422,11 +431,21 @@ function renderStatus(data) {
     capAh = Number(socInfo.effective_capacity_ah || 0);
   }
   const states = [battState];
+  const liveBattAmps = Number(tel.battery_amps || 0);
   if (remAh !== null && capAh !== null) {
     if (battState === 'Discharging') {
       states.push(`${Math.max(0, Math.round(remAh))} Ah remaining`);
+      if (liveBattAmps <= -1.0 && remAh > 0) {
+        const eta = fmtEtaHours(remAh / Math.abs(liveBattAmps));
+        if (eta) states.push(`${eta} to empty`);
+      }
     } else if (battState === 'Charging') {
-      states.push(`${Math.max(0, Math.round(capAh - remAh))} Ah to go`);
+      const toGo = Math.max(0, capAh - remAh);
+      states.push(`${Math.round(toGo)} Ah to go`);
+      if (liveBattAmps >= 1.0 && toGo > 0) {
+        const eta = fmtEtaHours(toGo / liveBattAmps);
+        if (eta) states.push(`${eta} to full`);
+      }
     }
   }
   if (socInfo.is_learning) {
@@ -763,10 +782,17 @@ function renderPowerFlow(data) {
   const gridExporting = gridW < -20;
   setText('pfGridW', gridExporting ? `-${Math.abs(gridW)} W` : `${gridW} W`);
   setText('pfGridMeta', `${Number(tel.grid_voltage || 0).toFixed(1)} V · ${Number(tel.grid_frequency || 0).toFixed(1)} Hz${gridExporting ? ' · Exporting' : ''}`);
-  const rateTxt = data.current_tariff
-    ? `${Number(data.current_tariff.unit_rate_pence).toFixed(2)} ${data.tariff_unit || 'p/kWh'}`
-    : 'Schedule';
-  setText('pfGridTariff', `Tariff: ${rateTxt}`);
+  const autoOn = data.automation_enabled !== false;
+  const dec = data.decision || {};
+  let gridSchedTxt = 'Scheduler: Timed';
+  if (data.override) {
+    gridSchedTxt = `Override: ${data.override.output_mode}`;
+  } else if (!autoOn || dec.source === 'disabled') {
+    gridSchedTxt = 'Scheduler: Off';
+  } else if (data.current_tariff && String(dec.source || '').startsWith('tariff')) {
+    gridSchedTxt = `Tariff: ${Number(data.current_tariff.unit_rate_pence).toFixed(2)} ${data.tariff_unit || 'p/kWh'}`;
+  }
+  setText('pfGridTariff', gridSchedTxt);
   const gridKwh = Number(ts.grid_kwh || 0);
   setText('pfGridToday', `Today: ${gridKwh.toFixed(1)} kWh`);
   setText('pfGridTodayAh', `(${Math.round(kwhToAh(gridKwh))} Ah)`);
@@ -848,18 +874,53 @@ function renderPowerFlow(data) {
   };
   setFlow('pfFlowSolar', pvW > 20, false);
   setFlow('pfFlowGrid', Math.abs(gridW) > 20, gridExporting, 'exporting');
-  setFlow('pfFlowBatt', Math.abs(battW) > 30, battW < -30);
   if (showGen) setFlow('pfFlowGen', genLiveW > 20, false);
   if (showAux) setFlow('pfFlowAuxLoad', auxLiveW > 20, false);
 
+  // Source-colored & blended Inverter <-> Battery flow pills:
+  // Discharging: Green upward (Battery -> Inverter)
+  // Charging: Orange (Solar), Red (Grid), or Orange+Red interspersed downward (Inverter -> Battery)
+  const battDischarging = battW < -30;
+  const battCharging = battW > 30;
+  const battDisEl = $('pfFlowBattDis');
+  if (battDisEl) {
+    battDisEl.classList.toggle('active', battDischarging);
+    battDisEl.classList.toggle('reverse', battDischarging);
+  }
+  const chgSources = [];
+  if (battCharging) {
+    if (pvW > 30) chgSources.push('pfFlowBattChgSolar');
+    if (gridW > 30) chgSources.push('pfFlowBattChgGrid');
+    if (chgSources.length === 0) chgSources.push('pfFlowBattChgSolar');
+  }
+  ['pfFlowBattChgSolar', 'pfFlowBattChgGrid'].forEach((id) => {
+    const el = $(id);
+    if (!el) return;
+    const idx = chgSources.indexOf(id);
+    const active = idx !== -1;
+    el.classList.toggle('active', active);
+    el.classList.toggle('blend-2', active && chgSources.length >= 2);
+    el.style.animationDelay = (active && chgSources.length >= 2) ? `${(-idx * 0.52).toFixed(2)}s` : '';
+  });
+
   // Home Load output flow: color-coded by live energy source(s) & interspersed when blending!
+  // Physical Grid Bypass / Line mode accuracy: if Grid is carrying the full load while Solar charges Battery, show Red straight through.
+  const sysModeLow = String(tel.system_mode || '').toLowerCase();
+  const isBypassLine = (sysModeLow.includes('line') || sysModeLow.includes('bypass'))
+    && gridW >= loadW * 0.85
+    && battCharging
+    && pvW <= battW + 120;
   const loadActiveSources = [];
   if (loadW > 20) {
-    if (pvW > 30) loadActiveSources.push('pfFlowLoadSolar');
-    if (battW < -30) loadActiveSources.push('pfFlowLoadBatt');
-    if (gridW > 30) loadActiveSources.push('pfFlowLoadGrid');
-    if (loadActiveSources.length === 0) {
-      loadActiveSources.push(gridW >= pvW ? 'pfFlowLoadGrid' : 'pfFlowLoadSolar');
+    if (isBypassLine) {
+      loadActiveSources.push('pfFlowLoadGrid');
+    } else {
+      if (pvW > 30) loadActiveSources.push('pfFlowLoadSolar');
+      if (battDischarging) loadActiveSources.push('pfFlowLoadBatt');
+      if (gridW > 30) loadActiveSources.push('pfFlowLoadGrid');
+      if (loadActiveSources.length === 0) {
+        loadActiveSources.push(gridW >= pvW ? 'pfFlowLoadGrid' : 'pfFlowLoadSolar');
+      }
     }
   }
   const allLoadPaths = ['pfFlowLoadSolar', 'pfFlowLoadBatt', 'pfFlowLoadGrid'];
@@ -2604,7 +2665,7 @@ async function loadAlarmsAndLogs() {
     $('alarmHistoryBody').innerHTML = (alarmsRes.items || []).map(a => `
       <tr>
         <td>${a.ts}</td>
-        <td>Inv ${a.inverter_id}</td>
+        <td>${formatAlarmSource(a.inverter_id, true)}</td>
         <td><strong>${a.code}</strong></td>
         <td>${a.description}</td>
         <td>${a.active ? '<span style="color:#ef4444">ACTIVE</span>' : 'Cleared'}</td>
@@ -3150,8 +3211,26 @@ async function installTailscale() {
     showToast(res.message || 'Tailscale installed!');
     loadTailscaleStatus();
   } catch (e) {
-    if (txt) txt.textContent = `✗ ${e.message}`;
+    if (txt) txt.innerHTML = `✗ ${e.message}<br><span class="muted">Manual Linux fallback: <code>curl -fsSL https://tailscale.com/install.sh | sudo sh</code></span>`;
     showToast(e.message, true);
+  }
+}
+
+function updateTailscaleAppStoreBtn() {
+  const el = $('btnTsAppStore');
+  if (!el) return;
+  const ua = navigator.userAgent || '';
+  const isIOS = /iPad|iPhone|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const isAndroid = /Android/i.test(ua);
+  if (isIOS) {
+    el.href = 'https://apps.apple.com/app/tailscale/id1470499037';
+    el.textContent = '📱 Get Tailscale (App Store) ↗';
+  } else if (isAndroid) {
+    el.href = 'https://play.google.com/store/apps/details?id=com.tailscale.ipn';
+    el.textContent = '📱 Get Tailscale (Google Play) ↗';
+  } else {
+    el.href = 'https://tailscale.com/download';
+    el.textContent = '💻 Download Tailscale App ↗';
   }
 }
 
@@ -3180,8 +3259,26 @@ async function connectTailscale() {
       loadTailscaleStatus();
     }
   } catch (e) {
-    if (txt) txt.textContent = `✗ ${e.message}`;
+    if (txt) txt.innerHTML = `✗ ${e.message}<br><span class="muted">Manual Linux fallback: <code>curl -fsSL https://tailscale.com/install.sh | sudo sh</code></span>`;
     showToast(e.message, true);
+  }
+}
+
+function updateTailscaleAppStoreBtn() {
+  const el = $('btnTsAppStore');
+  if (!el) return;
+  const ua = navigator.userAgent || '';
+  const isIOS = /iPad|iPhone|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const isAndroid = /Android/i.test(ua);
+  if (isIOS) {
+    el.href = 'https://apps.apple.com/app/tailscale/id1470499037';
+    el.textContent = '📱 Get Tailscale (App Store) ↗';
+  } else if (isAndroid) {
+    el.href = 'https://play.google.com/store/apps/details?id=com.tailscale.ipn';
+    el.textContent = '📱 Get Tailscale (Google Play) ↗';
+  } else {
+    el.href = 'https://tailscale.com/download';
+    el.textContent = '💻 Download Tailscale App ↗';
   }
 }
 
@@ -3538,6 +3635,15 @@ function renderBmsPackRows() {
 // ---------- Bluetooth BLE BMS Scanner & Pause/Resume ----------
 function renderBleStatus(ble) {
   const bar = $('bleControlBar');
+  const resetBadge = $('bleResetsBadge');
+  if (resetBadge) {
+    if (ble && ble.ble_pack_count > 0) {
+      resetBadge.textContent = `BT resets today: ${Number(ble.resets_today || 0)}`;
+      resetBadge.classList.remove('hidden');
+    } else {
+      resetBadge.classList.add('hidden');
+    }
+  }
   if (!bar) return;
   if (!ble || !ble.ble_pack_count) {
     bar.classList.add('hidden');
@@ -4471,6 +4577,26 @@ async function openKpiStats(kind) {
   } else if (kind === 'battery') {
     const soc = st.soc_method || {};
     const bank = st.bms || latestBms;
+    const liveA = Number(tel.battery_amps || 0);
+    let etaLabel = 'Est. Time Remaining';
+    let etaVal = 'Idle';
+    let rAh = null, cAh = null;
+    if (soc.mode === 'rs485' && bank && bank.connected_count > 0 && Number(bank.total_capacity_ah || 0) > 0) {
+      rAh = Number(bank.total_remaining_ah || 0);
+      cAh = Number(bank.total_capacity_ah || 0);
+    } else if (soc.mode === 'coulomb' && !soc.waiting_for_cycle && Number(soc.effective_capacity_ah || 0) > 0) {
+      rAh = Number(soc.remaining_ah || 0);
+      cAh = Number(soc.effective_capacity_ah || 0);
+    }
+    if (rAh !== null && cAh !== null) {
+      if (liveA <= -1.0 && rAh > 0) {
+        etaLabel = 'Est. Time to Empty';
+        etaVal = `${fmtEtaHours(rAh / Math.abs(liveA))} (at ${Math.abs(liveA).toFixed(1)} A)`;
+      } else if (liveA >= 1.0 && cAh > rAh) {
+        etaLabel = 'Est. Time to Full';
+        etaVal = `${fmtEtaHours((cAh - rAh) / liveA)} (at +${liveA.toFixed(1)} A)`;
+      }
+    }
     const bmsHtml = (bank && bank.total_packs > 0) ? `
       <div class="kpi-stat-section">
         <h4>BMS Bank (${bank.connected_count || 0} / ${bank.total_packs || 0} Online)</h4>
@@ -4488,6 +4614,7 @@ async function openKpiStats(kind) {
         <div class="kpi-stats-grid">
           ${_statRow('Battery SOC', `${Number(tel.battery_soc || 0).toFixed(1)}%`)}
           ${_statRow('Voltage / Current / Power', `${Number(tel.battery_voltage || 0).toFixed(2)} V · ${Number(tel.battery_amps || 0).toFixed(1)} A · ${Math.round(tel.total_battery_w || 0)} W`)}
+          ${_statRow(etaLabel, etaVal)}
           ${_statRow('Active SOC Source', soc.source_label || soc.mode || '--')}
           ${_statRow('Tracked / Effective Ah', `${Number(soc.remaining_ah || 0).toFixed(1)} / ${Number(soc.effective_capacity_ah || 0).toFixed(1)} Ah (${ahToKwh(soc.remaining_ah).toFixed(1)} / ${ahToKwh(soc.effective_capacity_ah).toFixed(1)} kWh)`)}
           ${_statRow('Learned Capacity', Number(soc.learned_capacity_ah || 0) >= 20 ? fmtAhKwh(soc.learned_capacity_ah, 1) : 'Learning...')}
@@ -4613,6 +4740,63 @@ function onTempUnitChange(unit) {
   showToast(`Temperature unit set to ${tempUnitLabel()}`);
 }
 
+let _deferredPwaPrompt = null;
+
+function isRunningAsPwa() {
+  return window.matchMedia('(display-mode: standalone)').matches
+    || window.matchMedia('(display-mode: fullscreen)').matches
+    || window.navigator.standalone === true;
+}
+
+function initPwaInstallHint() {
+  const wrap = $('pwaInstallWrap');
+  if (!wrap) return;
+  if (isRunningAsPwa() || localStorage.getItem('openicm_pwa_dismissed') === '1') {
+    wrap.classList.add('hidden');
+    return;
+  }
+  const ua = navigator.userAgent || '';
+  const isIOS = /iPad|iPhone|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  // iOS Safari supports full-screen Home Screen apps even over local HTTP
+  if (isIOS) {
+    wrap.classList.remove('hidden');
+  }
+  // Android / Desktop: only show when the browser confirms a real 1-tap full-screen install is available
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    _deferredPwaPrompt = e;
+    if (localStorage.getItem('openicm_pwa_dismissed') !== '1' && !isRunningAsPwa()) {
+      wrap.classList.remove('hidden');
+    }
+  });
+  window.addEventListener('appinstalled', () => {
+    _deferredPwaPrompt = null;
+    wrap.classList.add('hidden');
+  });
+}
+
+async function triggerPwaInstall() {
+  if (_deferredPwaPrompt) {
+    _deferredPwaPrompt.prompt();
+    try { await _deferredPwaPrompt.userChoice; } catch (_) {}
+    _deferredPwaPrompt = null;
+    if ($('pwaInstallWrap')) $('pwaInstallWrap').classList.add('hidden');
+    return;
+  }
+  const ua = navigator.userAgent || '';
+  const isIOS = /iPad|iPhone|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (isIOS) {
+    showToast('On iPhone/iPad Safari: tap Share (↑) → Add to Home Screen → Add for full-screen mode!');
+  } else {
+    showToast('Use your browser menu → Install App / Add to Home Screen.');
+  }
+}
+
+function dismissPwaInstall() {
+  localStorage.setItem('openicm_pwa_dismissed', '1');
+  if ($('pwaInstallWrap')) $('pwaInstallWrap').classList.add('hidden');
+}
+
 // ---------- Init ----------
 (async function init() {
   applyChartAnimationPref(localStorage.getItem('openicm_reduced_motion') === '1');
@@ -4625,6 +4809,8 @@ function onTempUnitChange(unit) {
   const authed = await checkAuthState();
   if (authed) {
     await bootAuthenticatedApp();
+    updateTailscaleAppStoreBtn();
+    initPwaInstallHint();
     const urlTab = new URLSearchParams(location.search).get('tab');
     if (urlTab && document.getElementById(`tab-${urlTab}`)) {
       switchTab(urlTab);

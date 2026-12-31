@@ -10,7 +10,7 @@ BACKUP_DIR="$APP_DIR/data/icm_autostart_backup"
 ICM_DIR="${1:-}"
 
 if [ -z "$ICM_DIR" ]; then
-  for candidate in "$USER_HOME/ICM" "/home/pi/ICM" "/opt/ICM"; do
+  for candidate in "$USER_HOME/ICM" "/home/pi/ICM" "/opt/ICM" "$USER_HOME/ICC" "/home/pi/ICC" "/opt/ICC"; do
     if [ -d "$candidate" ]; then
       ICM_DIR="$candidate"
       break
@@ -95,15 +95,21 @@ if [ -f /etc/rc.local ] && grep -qi "ICM" /etc/rc.local; then
   echo "  Checked & backed up /etc/rc.local"
 fi
 
-# 3. Import ICMSolar.db & .ini schedules (read-only on legacy ICM files!)
-echo "[3/5] Importing legacy ICM history & schedules..."
+# 3. Import ICMSolar.db (ICM) or Solar.db (ICC) & .ini schedules (read-only on legacy files!)
+echo "[3/5] Importing legacy ICM / ICC history & schedules..."
+LEGACY_DB=""
 if [ -n "$ICM_DIR" ] && [ -f "$ICM_DIR/ICMSolar.db" ]; then
-  IMPORT_ARGS=(--db "$ICM_DIR/ICMSolar.db" --wipe)
+  LEGACY_DB="$ICM_DIR/ICMSolar.db"
+elif [ -n "$ICM_DIR" ] && [ -f "$ICM_DIR/Solar.db" ]; then
+  LEGACY_DB="$ICM_DIR/Solar.db"
+fi
+if [ -n "$LEGACY_DB" ]; then
+  IMPORT_ARGS=(--db "$LEGACY_DB" --wipe)
   [ -f "$ICM_DIR/GridTimes.ini" ] && IMPORT_ARGS+=(--grid-ini "$ICM_DIR/GridTimes.ini")
   [ -f "$ICM_DIR/ACChargeSettings.ini" ] && IMPORT_ARGS+=(--ac-ini "$ICM_DIR/ACChargeSettings.ini")
   "$APP_DIR/.venv/bin/python" "$APP_DIR/scripts/import_icm.py" "${IMPORT_ARGS[@]}"
 else
-  echo "  No ICMSolar.db found at '${ICM_DIR:-none}' — you can also upload it anytime in Settings & Import."
+  echo "  No ICMSolar.db or Solar.db found at '${ICM_DIR:-none}' — you can also upload it anytime in Settings & Import."
 fi
 
 # 4. Enable & start OpenICM systemd service + health-check watchdog

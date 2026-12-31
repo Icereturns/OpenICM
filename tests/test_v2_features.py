@@ -221,6 +221,75 @@ def test_database_safe_trend_pruning_preserves_daily_totals(tmp_path: Path):
     assert rem_trends == 1
 
 
+def test_soc_tracker_coulomb_hold_during_brief_bms_dropout():
+    tracker = BatterySocTracker()
+    settings = {"bms": {"soc_mode": "rs485", "packs": [{"id": 1, "driver": "jk_ble"}]}}
+
+    # Step 1: BMS online at 45.0% SOC on a 600Ah bank
+    soc1, _ = tracker.update(
+        settings=settings,
+        battery_voltage=52.6,
+        battery_amps=-20.0,
+        inverter_soc=82.0,
+        bms_bank={"connected_count": 6, "total_packs": 6, "weighted_soc": 45.0, "total_capacity_ah": 600.0},
+    )
+    assert soc1 == 45.0
+
+    # Step 2: BMS drops offline briefly — must HOLD ~45% instead of jumping to inverter_soc 82%!
+    soc2, _ = tracker.update(
+        settings=settings,
+        battery_voltage=52.5,
+        battery_amps=-20.0,
+        inverter_soc=82.0,
+        bms_bank={"connected_count": 0, "total_packs": 6},
+    )
+    assert 44.0 <= soc2 <= 45.1
+
+
+def test_import_original_icc_solar_db(tmp_path: Path):
+    import sqlite3
+    from openicm.importer import import_icm_database
+
+    icc_db = tmp_path / "Solar.db"
+    conn = sqlite3.connect(str(icc_db))
+    conn.executescript(
+        """
+        CREATE TABLE DAILY_TOTALS (
+            RECORD_DATE TEXT PRIMARY KEY,
+            GRID_KWH_USED REAL, GRID_KWH REAL, KWH_CONSUMED REAL,
+            SOLAR_KWH_USED REAL, SOLAR_KWH_PRODUCED REAL,
+            MAX_PV_WATTS REAL, MAX_LOAD_WATTS REAL,
+            BATTERY_USED REAL, BATTERY_CHARGE_KWH REAL
+        );
+        INSERT INTO DAILY_TOTALS VALUES ('2025-05-10', 4.5, 0.0, 18.2, 12.0, 21.5, 4200, 3100, 6.4, 7.1);
+        CREATE TABLE HOURLY_TOTALS (
+            ID INTEGER, RECORD_DATE TEXT,
+            PV_PRODUCED_12 REAL, SOLAR_CONSUMED_12 REAL, GRID_CONSUMED_12 REAL
+        );
+        INSERT INTO HOURLY_TOTALS VALUES (1, '2025-05-10', 3.2, 1.5, 0.4);
+        CREATE TABLE MINUTE_VALUES (
+            ID INTEGER, RECORD_DATE TEXT, RECORD_TIME TEXT, WORK_MODE TEXT,
+            TOTAL_ACTIVE_POWER REAL, TOTAL_PV_WATTS REAL,
+            BATTERY_VOLTS REAL, BATTERY_AMPS REAL, BATTERY_WATTS REAL, BATTERY_SOC REAL
+        );
+        INSERT INTO MINUTE_VALUES VALUES (1, '2025-05-10', '12:00:00', 'Battery', 1500, 3200, 53.2, 32.0, 1700, 76.0);
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    target = Database(tmp_path / "openicm.db")
+    stats = import_icm_database(icc_db, target, wipe_existing=True)
+    assert stats["daily_rows"] == 1
+    assert stats["hourly_rows"] == 1
+    assert stats["trend_rows"] == 1
+
+    hist = target.get_history(period="daily", days=3650, start_date="2025-05-01", end_date="2025-05-31")
+    assert len(hist["items"]) == 1
+    assert hist["items"][0]["grid_kwh"] == 4.5
+    assert hist["items"][0]["pv_kwh"] == 21.5
+
+
 def test_soc_tracker_waiting_for_bms():
     tracker = BatterySocTracker()
     settings = {"bms": {"soc_mode": "rs485", "packs": [{"id": 1, "driver": "jk_ble"}]}}

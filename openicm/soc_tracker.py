@@ -77,6 +77,9 @@ class BatterySocTracker:
         self._last_source_label: str = "Initializing"
         self._anchor_full_v: Optional[float] = None
         self._anchor_empty_v: Optional[float] = None
+        self._last_bms_soc: Optional[float] = None
+        self._last_bms_cap_ah: float = 0.0
+        self._last_bms_mono: float = 0.0
 
     def load_from_settings(self, settings: Dict[str, Any]) -> None:
         bms_cfg = settings.get("bms", {})
@@ -238,9 +241,20 @@ class BatterySocTracker:
         if mode == "rs485":
             if bms_online:
                 final_soc = round(float(bms_bank["weighted_soc"]), 1)
+                self._last_bms_soc = final_soc
+                self._last_bms_cap_ah = float(bms_bank.get("total_capacity_ah") or 0.0) or cap_ah
+                self._last_bms_mono = now
                 self._last_source_label = f"RS485 BMS ({bms_bank['connected_count']} pack(s) online)"
+            elif self._last_bms_soc is not None and (now - self._last_bms_mono) <= 1800.0:
+                # Smooth Coulomb hold during brief BLE/RS485 dropouts (up to 30m) so History SOC never spikes!
+                hold_cap = max(20.0, self._last_bms_cap_ah or cap_ah)
+                if dt > 0.0 and abs(battery_amps) > 0.05:
+                    delta_soc = (battery_amps * (dt / 3600.0) / hold_cap) * 100.0
+                    self._last_bms_soc = max(0.0, min(100.0, self._last_bms_soc + delta_soc))
+                final_soc = round(self._last_bms_soc, 1)
+                self._last_source_label = "BMS Reconnecting (Holding SOC via live Amps)"
             else:
-                # Fallback gracefully if RS485 BMS is offline
+                # Fallback gracefully if RS485 BMS has never connected or offline > 30 min
                 final_soc = round(inverter_soc, 1) if inverter_soc > 0 else _estimate_soc_from_voltage(battery_voltage, nominal_v)
                 self._last_source_label = "RS485 BMS (No BMS connected — showing inverter fallback)"
         elif mode == "coulomb":

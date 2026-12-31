@@ -10,9 +10,10 @@
   <meta name="apple-mobile-web-app-title" content="OpenICM" />
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png" />
+  <link rel="shortcut icon" href="/static/icons/icon-192.png" />
   <link rel="apple-touch-icon" href="/static/icons/icon-192.png" />
   <title>OpenICM — Inverter Controller &amp; Monitor</title>
-  <link rel="stylesheet" href="/static/css/styles.css?v=2.0.11" />
+  <link rel="stylesheet" href="/static/css/styles.css?v=2.0.1" />
   <script src="/static/js/vendor/chart.umd.min.js"></script>
 </head>
 <body>
@@ -53,6 +54,10 @@
         <span class="pill pill-mode" id="pillMode">--</span>
         <span class="pill pill-tariff" id="pillTariff" onclick="showTariffPillStatus()" title="Automation status">Tariff: --</span>
         <button type="button" class="pill pill-update hidden" id="githubUpdatePill" onclick="jumpToSoftwareUpdate()" title="New OpenICM release available on GitHub">⬆ Update</button>
+        <span id="pwaInstallWrap" class="hidden" style="display:inline-flex;align-items:center;gap:2px;">
+          <button type="button" class="theme-toggle" id="pwaInstallBtn" onclick="triggerPwaInstall()" title="Install OpenICM as a full-screen app">📱 Install App</button>
+          <button type="button" class="theme-toggle" onclick="dismissPwaInstall()" title="Hide install hint" style="padding:4px 7px;">✕</button>
+        </span>
         <span class="pill pill-clock" id="pillClock">--:--</span>
         <button class="theme-toggle" id="helpAboutBtn" onclick="openHelpAbout()">
           <svg class="ui-ico" viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -301,7 +306,9 @@
               <path id="pfFlowGen" class="pf-flow pf-flow-gen hidden" d="M 320 518 Q 372 518 410 404" />
 
               <path id="pfTrackBatt" class="pf-track" d="M 530 418 L 530 468" />
-              <path id="pfFlowBatt" class="pf-flow pf-flow-batt" d="M 530 418 L 530 468" />
+              <path id="pfFlowBattDis" class="pf-flow pf-flow-batt" d="M 530 418 L 530 468" />
+              <path id="pfFlowBattChgSolar" class="pf-flow pf-flow-batt-solar" d="M 530 418 L 530 468" />
+              <path id="pfFlowBattChgGrid" class="pf-flow pf-flow-batt-grid" d="M 530 418 L 530 468" />
 
               <path id="pfTrackLoad" class="pf-track" d="M 662 312 L 740 312" />
               <path id="pfFlowLoadSolar" class="pf-flow pf-flow-load-solar" d="M 662 312 L 740 312" />
@@ -1315,7 +1322,7 @@
             </div>
             <div class="table-wrap">
               <table class="data-table">
-                <thead><tr><th>Time</th><th>Inv</th><th>Code</th><th>Description</th><th>State</th></tr></thead>
+                <thead><tr><th>Time</th><th>Device</th><th>Code</th><th>Description</th><th>State</th></tr></thead>
                 <tbody id="alarmHistoryBody"></tbody>
               </table>
             </div>
@@ -1337,18 +1344,18 @@
         <div class="two-col">
           <!-- ICM Importer -->
           <div class="card">
-            <h2>Import Legacy ICM Data</h2>
-            <p class="muted">Migrate your existing <code>ICMSolar.db</code> history (daily totals, hourly totals, dashboard trends, logs) and <code>GridTimes.ini</code> / <code>ACChargeSettings.ini</code> schedules directly into OpenICM.</p>
+            <h2>Import Legacy ICM / ICC Data</h2>
+            <p class="muted">Migrate your existing <code>ICMSolar.db</code> (ICM) or <code>Solar.db</code> (original Manie's ICC) history and <code>GridTimes.ini</code> / <code>ACChargeSettings.ini</code> schedules directly into OpenICM.</p>
             <div class="form-grid mt">
               <div class="field">
-                <label>ICMSolar.db File</label>
+                <label>ICMSolar.db / Solar.db File</label>
                 <input type="file" id="icmDbFile" accept=".db,.sqlite" class="touch-input" />
               </div>
               <label class="toggle-row">
                 <input type="checkbox" id="icmWipeFirst" checked />
                 <span>Replace existing history cleanly (removes any prior simulator/test data)</span>
               </label>
-              <button class="btn btn-primary" onclick="uploadIcmDb()">⬆ Import ICMSolar.db History</button>
+              <button class="btn btn-primary" onclick="uploadIcmDb()">⬆ Import ICM / ICC Database</button>
               <div id="icmDbStatus" class="status-msg hidden"></div>
 
               <hr class="sep" />
@@ -1490,6 +1497,7 @@
               <div class="title-with-pill">
                 <h2 style="margin:0">Battery Management System (BMS) Bank</h2>
                 <span class="pill" id="bmsConfigSummaryBadge">0 Packs</span>
+                <span class="pill hidden" id="bleResetsBadge" style="opacity:0.78;font-size:0.78rem;" title="Automatic Raspberry Pi Bluetooth service recoveries today">BT resets today: 0</span>
               </div>
               <div class="muted">Configure individual Daly, JK, JBD/Overkill/LiTime, Pylontech, Victron, or Seplos/Pace battery packs (via RS485/USB or Raspberry Pi Bluetooth BLE)</div>
             </div>
@@ -1598,8 +1606,9 @@
           <div id="tsAuthLinkBox" class="status-msg hidden mt-sm"></div>
           <div class="btn-row mt-sm">
             <a class="btn btn-sm btn-secondary" href="https://login.tailscale.com/start" target="_blank" rel="noopener noreferrer">🌐 Go to Tailscale ↗</a>
+            <a class="btn btn-sm btn-secondary" id="btnTsAppStore" href="https://tailscale.com/download" target="_blank" rel="noopener noreferrer">💻 Download Tailscale App ↗</a>
             <button type="button" class="btn btn-sm btn-secondary" onclick="loadTailscaleStatus()">↻ Check Status</button>
-            <button type="button" class="btn btn-sm btn-grid hidden" id="btnTsInstall" onclick="installTailscale()">⬇ Install Tailscale</button>
+            <button type="button" class="btn btn-sm btn-grid hidden" id="btnTsInstall" onclick="installTailscale()">⬇ Install Tailscale on Raspberry Pi</button>
             <button type="button" class="btn btn-sm btn-primary hidden" id="btnTsConnect" onclick="connectTailscale()">🔗 Connect to Tailscale</button>
             <button type="button" class="btn btn-sm btn-danger hidden" id="btnTsDisconnect" onclick="disconnectTailscale()">⏹ Disconnect</button>
           </div>
@@ -1691,7 +1700,7 @@
           <p class="muted">Clean-room, open-source inverter &amp; battery controller built for Raspberry Pi and the solar community — completely free forever under GNU GPL v3.0 with no license keys or expiration.</p>
           <div class="about-box">
             <div class="about-item"><span>Application</span><strong>OpenICM</strong></div>
-            <div class="about-item"><span>Version</span><strong id="aboutVersion">v2.0.0</strong></div>
+            <div class="about-item"><span>Version</span><strong id="aboutVersion">v2.0.1</strong></div>
             <div class="about-item"><span>Authored By</span><strong>Gemini</strong></div>
             <div class="about-item"><span>Directed By</span><strong>Russ Edusei</strong></div>
             <div class="about-item"><span>License</span><strong>GNU GPL v3.0</strong></div>
@@ -1744,7 +1753,7 @@
                   <li><strong>Long-Term &amp; 24-Hour Views:</strong> Switch cleanly in ascending order between <strong>Week</strong> (7d), <strong>Month</strong> (30d), <strong>Quarter</strong> (90d daily bars), <strong>Year</strong> (12m), and <strong>All Time</strong>, with a live <em>Off-Grid %</em> summary, chart styles (Bar, Stacked, Line, Area), and stacked <code>kWh</code> / <code>(Ah)</code> totals.</li>
                   <li><strong>Custom Calendar &amp; 12-Metric 24-Hour Breakdown:</strong> Tap the date button to open the custom calendar (quick year pills, no future dates), step days with <code>◀</code> / <code>▶</code>, zoom down to 1 hour, and use the <strong>Metrics</strong> checklist to plot any combination of Solar, Battery, Grid, and Load power alongside Battery SOC %, Battery V/A, Grid V/A, Solar V/A, and Inverter Temp on a dual Y-axis.</li>
                   <li><strong>System Temperatures Chart (°C / °F):</strong> Toggle Inverter (averaged or per-inverter), Raspberry Pi CPU, and Battery temperatures independently, with symmetrical <strong>1d–30d Scale</strong> and <strong>Scan Window</strong> sliders. Switch between Celsius and Fahrenheit anytime in Settings.</li>
-                  <li><strong>Legacy ICM Migration:</strong> Upload <code>ICMSolar.db</code> and <code>GridTimes.ini</code> / <code>ACChargeSettings.ini</code> to migrate years of history and expand 24h slots into 48 half-hour slots.</li>
+                  <li><strong>Legacy ICM &amp; ICC Migration:</strong> Upload <code>ICMSolar.db</code> (ICM) or <code>Solar.db</code> (Manie's original ICC) and <code>GridTimes.ini</code> / <code>ACChargeSettings.ini</code> to migrate years of history and expand 24h slots into 48 half-hour slots.</li>
                 </ul>
               </div>
             </details>
@@ -1776,7 +1785,8 @@
                 <ul>
                   <li><strong>Free Encrypted Remote Access (Tailscale):</strong> Pre-installed on OpenICM Raspberry Pi images (and 1-click installable in <em>Settings → Remote Access</em>) with a 3-step guide, direct <em>Go to Tailscale</em> sign-up link, auto-connect detection, Copy Remote URL, and key-expiry countdown. If key expiry is enabled and reaches 14 days or fewer, a mandatory-action blue notice banner appears at the top of the dashboard for both Admins and Viewers.</li>
                   <li><strong>3 User Levels (with Login Rate-Limiting):</strong> <strong>Administrator</strong> (full control), <strong>Regular User</strong> (read-only across all tabs), and <strong>Viewer</strong> (access to <strong>Dashboard</strong>, <strong>Power Flow</strong>, and <strong>History</strong> with zero settings or override buttons — ideal for a wall-mounted house tablet).</li>
-                  <li><strong>Full-Screen Chrome Web App on Android/Samsung Tablets (Local HTTP):</strong> On your tablet's Chrome, visit <code>chrome://flags/#unsafely-treat-insecure-origin-as-secure</code>, enable it, enter your Pi's URL (e.g. <code>http://openicm.local:8080</code>), tap <strong>Relaunch</strong>, then use Chrome's <strong>⋮ → Add to Home screen → Install</strong> for true full-screen mode! *(Or use Tailscale HTTPS for automatic full-screen PWA install with no flags.)*</li>
+                  <li><strong>Full-Screen Web App on iPhone &amp; iPad (Safari):</strong> Open OpenICM in <strong>Safari</strong>, tap the <strong>Share</strong> button (square with upward arrow), then tap <strong>Add to Home Screen → Add</strong>. Works in full-screen over both local <code>http://</code> and Tailscale with no extra settings.</li>
+                  <li><strong>Full-Screen Web App on Android / Samsung Tablets (Chrome):</strong> Over Tailscale HTTPS, tap <strong>📱 Install App</strong> (or Chrome's <strong>⋮ → Install</strong>) directly. Over local <code>http://</code>, visit <code>chrome://flags/#unsafely-treat-insecure-origin-as-secure</code>, enable it, enter your Pi's URL (e.g. <code>http://openicm.local:8080</code>), tap <strong>Relaunch</strong>, then use Chrome's <strong>⋮ → Add to Home screen → Install</strong>.</li>
                 </ul>
               </div>
             </details>
@@ -1858,6 +1868,6 @@
 
   <div id="toast" class="toast hidden"></div>
   <script src="/static/js/i18n.js?v=2.0.0"></script>
-  <script src="/static/js/app.js?v=2.0.11"></script>
+  <script src="/static/js/app.js?v=2.0.1"></script>
 </body>
 </html>
