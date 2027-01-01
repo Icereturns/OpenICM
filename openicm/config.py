@@ -17,6 +17,7 @@ DEFAULT_SETTINGS = {
         "timezone": "auto",  # "auto" (OS timezone with automatic DST) or IANA name e.g. "Europe/London"
         "language": "en",  # UI language code (30 supported languages)
         "temp_unit": "C",  # "C" (Celsius) or "F" (Fahrenheit)
+        "energy_unit": "kwh",  # "kwh" (Kilowatt-Hours) or "ah" (Amp-Hours)
         "github_repo": "Icereturns/OpenICM",  # Repository checked for One-Click OTA updates
         "currency_symbol": "£",
         "tariff_unit": "p/kWh",
@@ -58,6 +59,7 @@ DEFAULT_SETTINGS = {
         "coulomb_min_a_seen": None,
         "coulomb_max_a_seen": None,
         "coulomb_charge_efficiency": 0.96,
+        "ble_adapter": "",  # "" = system default (hci0), or explicit adapter like "hci1" (USB dongle)
         "packs": [],
     },
     "automation": {
@@ -76,7 +78,7 @@ DEFAULT_SETTINGS = {
         "fallback_to_schedule": True,
     },
     "tariff": {
-        "provider": "octopus",  # "octopus" | "generic_json" | "none"
+        "provider": "none",  # "none" | "octopus" | "generic_json"
         "refresh_minutes": 30,
         "octopus": {
             "mode": "public",  # "public" | "account"

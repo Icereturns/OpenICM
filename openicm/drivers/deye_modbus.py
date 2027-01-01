@@ -306,15 +306,41 @@ class DeyeModbusDriver(InverterDriver):
                 ok_all = False
         return ok_all, "Deye battery voltages updated"
 
+    def set_bulk_voltage(self, volts: float, inverter_id: Optional[int] = None) -> Tuple[bool, str]:
+        return self.set_voltages(bulk_v=volts, inverter_id=inverter_id)
+
+    def set_float_voltage(self, volts: float, inverter_id: Optional[int] = None) -> Tuple[bool, str]:
+        return self.set_voltages(float_v=volts, inverter_id=inverter_id)
+
+    def set_back_to_grid_voltage(self, volts: float, inverter_id: Optional[int] = None) -> Tuple[bool, str]:
+        return self.set_voltages(back_to_grid_v=volts, inverter_id=inverter_id)
+
+    def set_back_to_discharge_voltage(self, volts: float, inverter_id: Optional[int] = None) -> Tuple[bool, str]:
+        return self.set_voltages(back_to_discharge_v=volts, inverter_id=inverter_id)
+
     def send_raw_command(self, cmd: str, inverter_id: int = 1) -> Tuple[bool, str]:
-        # Allow reading a register via "R:<addr>:<count>" (e.g. "R:182:10")
-        parts = cmd.strip().upper().split(":")
+        """
+        Read Deye/SunSynk/Sol-Ark Modbus registers via:
+          - READ <addr> <count>    (Holding registers, FC 0x03 — e.g. READ 182 10)
+          - READ_IN <addr> <count> (Input registers, FC 0x04)
+          - Legacy R:<addr>:<count>
+        """
+        raw = cmd.strip().upper()
         target = next((u for u in self.units if u["id"] == inverter_id), self.units[0] if self.units else None)
         if not target:
             return False, "No Deye inverter configured"
-        if len(parts) >= 2 and parts[0] == "R":
-            addr = int(parts[1])
-            cnt = int(parts[2]) if len(parts) > 2 else 1
-            regs = target["bus"].read_registers(addr, max(1, min(32, cnt)), func_code=0x03)
-            return (True, str(regs)) if regs is not None else (False, "Modbus timeout")
-        return False, "Use R:<reg>:<count> (e.g. R:182:10) for Deye Modbus reads"
+        tokens = [t for t in raw.replace(":", " ").split() if t]
+        if len(tokens) >= 2 and tokens[0] in ("READ", "READ_IN", "R", "H", "I"):
+            try:
+                addr = int(tokens[1])
+                cnt = int(tokens[2]) if len(tokens) > 2 else 1
+            except ValueError:
+                return False, "Invalid register address or count (example: READ 182 10)"
+            cnt = max(1, min(64, cnt))
+            fc = 0x04 if tokens[0] in ("READ_IN", "I") else 0x03
+            regs = target["bus"].read_registers(addr, cnt, func_code=fc)
+            if regs is None:
+                return False, f"Modbus timeout reading FC0{fc} reg {addr} (count {cnt})"
+            end_addr = addr + len(regs) - 1
+            return True, f"Reg {addr}..{end_addr} (FC0{fc}): {regs}"
+        return False, "Use READ <addr> <count> (e.g. READ 182 10) or READ_IN <addr> <count>"

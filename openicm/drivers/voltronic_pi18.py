@@ -212,12 +212,25 @@ class VoltronicPI18Driver(InverterDriver):
                     except ValueError:
                         pass
                 guessed = "infini_v4_5k" if rated_ac_w >= 5000 else ("infini_v2_5k" if rated_ac_w >= 4000 else "infini_v_3k")
+                parallel_siblings: List[str] = []
+                for slot in range(9):
+                    ok_pg, p_pg = probe.query_pi18(f"PGS{slot}", timeout=0.6)
+                    if not ok_pg or not p_pg:
+                        if slot >= 2 and not parallel_siblings:
+                            break
+                        continue
+                    parts = [x.strip() for x in p_pg.split(",")]
+                    if len(parts) >= 2 and parts[0] == "1":
+                        p_sn = parts[1].strip()
+                        if is_valid_voltronic_serial(p_sn) and p_sn != sn and p_sn not in parallel_siblings:
+                            parallel_siblings.append(p_sn)
                 return {
                     "serial_number": sn,
                     "port": port,
                     "transport": transport,
                     "rated_ac_w": rated_ac_w,
                     "guessed_model": guessed,
+                    "parallel_siblings": parallel_siblings,
                 }
         except Exception:
             pass
@@ -230,11 +243,25 @@ class VoltronicPI18Driver(InverterDriver):
             c.close()
         found: List[Dict[str, Any]] = []
         seen = set()
+        sibling_candidates: List[Tuple[str, Dict[str, Any]]] = []
         for port, transport in list_candidate_ports():
             info = self._probe_port_info(port, transport)
             if info and info["serial_number"] not in seen:
                 seen.add(info["serial_number"])
+                for p_sn in info.pop("parallel_siblings", []):
+                    sibling_candidates.append((p_sn, info))
                 found.append(info)
+        for p_sn, parent_info in sibling_candidates:
+            if p_sn not in seen:
+                seen.add(p_sn)
+                found.append({
+                    "serial_number": p_sn,
+                    "port": "parallel_bus",
+                    "transport": "parallel_bus",
+                    "rated_ac_w": parent_info.get("rated_ac_w", 0.0),
+                    "guessed_model": parent_info.get("guessed_model", ""),
+                    "via_parallel_bus": True,
+                })
         return found
 
     def _rebind_by_serial(self) -> Dict[int, Tuple[str, str]]:
@@ -420,7 +447,11 @@ class VoltronicPI18Driver(InverterDriver):
                     tel.battery_discharge_amps = float(parts[26])
                 if tel.work_mode_code in ("L", "Y"):
                     tel.grid_watts = max(0.0, round(tel.ac_output_active_w + max(0.0, tel.battery_watts) - tel.total_pv_watts, 1))
-                tel.last_error = f"USB offline — live telemetry via parallel bus (Inverter {donor.inv_id})"
+                if tel.active_port == "parallel_bus":
+                    tel.active_port = f"Parallel Bus (via Inv {donor.inv_id})"
+                    tel.last_error = ""
+                else:
+                    tel.last_error = f"USB offline — live telemetry via parallel bus (Inverter {donor.inv_id})"
             except Exception:
                 continue
 
@@ -430,6 +461,25 @@ class VoltronicPI18Driver(InverterDriver):
         seen_ports: Dict[str, int] = {}
         seen_serials: Dict[str, int] = {}
         for c in self.conns:
+            if c.transport == "parallel_bus":
+                inv_list.append(
+                    InverterTelemetry(
+                        inverter_id=c.inv_id,
+                        name=c.name,
+                        model="Voltronic PI18 Hybrid",
+                        connected=False,
+                        active_port="parallel_bus",
+                        pinned_serial=c.pinned_serial,
+                        serial_number=c.serial_number,
+                        rated_ac_w=c.rated_ac_w,
+                        max_pv_w=c.max_pv_w,
+                        role=c.role,
+                        group_name=c.group_name,
+                        work_mode="Waiting for Parallel Bus",
+                        via_parallel_bus=True,
+                    )
+                )
+                continue
             port_key = (c.port or "").strip()
             if port_key and port_key in seen_ports:
                 inv_list.append(

@@ -346,6 +346,8 @@ class _PI30PortConnection:
     def open(self) -> None:
         with self._lock:
             self._close_unlocked()
+            if self.transport == "parallel_bus":
+                return
             if self.transport == "hidraw":
                 self._hid_fd = os.open(self.port, os.O_RDWR | os.O_NONBLOCK)
             else:
@@ -454,7 +456,7 @@ class VoltronicPI30Driver(InverterDriver):
                 logger.warning("Could not open %s (%s): %s", conn.name, conn.port, exc)
 
     def _probe_port_info(self, port: str, transport: str, baudrate: int = 2400) -> Optional[Dict[str, Any]]:
-        """Temporarily open a candidate port and query QID + QPI + QMN + QPIRI + QPIGS2 to identify the inverter."""
+        """Temporarily open a candidate port and query QID + QPI + QMN + QPIRI + QPIGS2 + QPGS0..8."""
         probe = _PI30PortConnection({"id": 0, "name": "probe", "port": port, "baudrate": baudrate, "transport": transport})
         try:
             probe.open()
@@ -484,6 +486,22 @@ class VoltronicPI30Driver(InverterDriver):
                     pass
             ok_p2, p2 = probe.query("QPIGS2", timeout=0.6)
             has_pv2 = bool(ok_p2 and p2.strip() and p2.strip() != "NAK")
+            # Discover any parallel bus siblings via QPGS0..QPGS8 (enables 1-USB Pi Zero parallel stacks)
+            parallel_siblings: List[str] = []
+            for slot in range(9):
+                ok_pg, p_pg = probe.query(f"QPGS{slot}", timeout=0.6)
+                if not ok_pg or not p_pg or p_pg.strip() == "NAK":
+                    if slot >= 2 and not parallel_siblings:
+                        break
+                    continue
+                try:
+                    pg = parse_qpgs(p_pg)
+                except Exception:
+                    continue
+                if pg.get("parallel_exists"):
+                    p_sn = str(pg.get("serial_number") or "").strip()
+                    if is_valid_voltronic_serial(p_sn) and p_sn != sn and p_sn not in parallel_siblings:
+                        parallel_siblings.append(p_sn)
             guessed = guess_model_from_probe(
                 qpi=qpi_s,
                 qmn=qmn_s,
@@ -501,6 +519,7 @@ class VoltronicPI30Driver(InverterDriver):
                 "battery_nominal_v": batt_v,
                 "has_pv2": has_pv2,
                 "guessed_model": guessed,
+                "parallel_siblings": parallel_siblings,
             }
         except Exception:
             pass
@@ -509,17 +528,36 @@ class VoltronicPI30Driver(InverterDriver):
         return None
 
     def discover_inverters(self) -> List[Dict[str, Any]]:
-        """Scan all candidate serial/HID ports and return discovered Voltronic inverters by QID + model probe."""
+        """Scan all candidate serial/HID ports and return discovered Voltronic inverters (+ parallel bus siblings)."""
         for c in self.conns:
             c.close()
 
         found: List[Dict[str, Any]] = []
         seen_serials = set()
+        sibling_candidates: List[Tuple[str, Dict[str, Any]]] = []
         for port, transport in list_candidate_ports():
             info = self._probe_port_info(port, transport)
             if info and info["serial_number"] not in seen_serials:
                 seen_serials.add(info["serial_number"])
+                for p_sn in info.pop("parallel_siblings", []):
+                    sibling_candidates.append((p_sn, info))
                 found.append(info)
+        # Add parallel siblings that are NOT directly wired via USB (single-USB Pi Zero mode)
+        for p_sn, parent_info in sibling_candidates:
+            if p_sn not in seen_serials:
+                seen_serials.add(p_sn)
+                found.append({
+                    "serial_number": p_sn,
+                    "port": "parallel_bus",
+                    "transport": "parallel_bus",
+                    "qpi": parent_info.get("qpi", ""),
+                    "qmn": parent_info.get("qmn", ""),
+                    "rated_ac_w": parent_info.get("rated_ac_w", 0.0),
+                    "battery_nominal_v": parent_info.get("battery_nominal_v", 48.0),
+                    "has_pv2": parent_info.get("has_pv2", False),
+                    "guessed_model": parent_info.get("guessed_model", ""),
+                    "via_parallel_bus": True,
+                })
         return found
 
     def _rebind_by_serial(self) -> Dict[int, Tuple[str, str]]:
@@ -841,13 +879,18 @@ class VoltronicPI30Driver(InverterDriver):
             tel.pv2_voltage = pg["pv2_voltage"]
             tel.pv2_current = pg["pv2_current"]
             tel.pv2_watts = pg["pv2_watts"]
-            # Estimate grid watts in Line mode from load + battery charge - PV
-            if tel.work_mode == "Line":
+            # Estimate grid watts in Line/Bypass mode from load + battery charge - PV
+            if tel.work_mode_code in ("L", "Y"):
                 batt_w = tel.battery_net_amps * tel.battery_voltage
                 tel.grid_watts = round(max(0.0, tel.ac_output_active_w + batt_w - tel.total_pv_watts), 1)
             else:
                 tel.grid_watts = 0.0
-            tel.last_error = f"USB offline — live telemetry via parallel bus (Inverter {donor.inv_id})"
+            tel.parallel_role = pg.get("parallel_role") or "Parallel"
+            if tel.active_port == "parallel_bus":
+                tel.active_port = f"Parallel Bus (via Inv {donor.inv_id})"
+                tel.last_error = ""
+            else:
+                tel.last_error = f"USB offline — live telemetry via parallel bus (Inverter {donor.inv_id})"
 
     def poll(self) -> SystemTelemetry:
         self._poll_counter += 1
@@ -856,6 +899,24 @@ class VoltronicPI30Driver(InverterDriver):
         seen_serials: Dict[str, int] = {}
 
         for c in self.conns:
+            if c.transport == "parallel_bus":
+                inv_list.append(
+                    InverterTelemetry(
+                        inverter_id=c.inv_id,
+                        name=c.name,
+                        connected=False,
+                        active_port="parallel_bus",
+                        pinned_serial=c.pinned_serial,
+                        serial_number=c.serial_number,
+                        rated_ac_w=c.rated_ac_w,
+                        max_pv_w=c.max_pv_w,
+                        role=c.role,
+                        group_name=c.group_name,
+                        work_mode="Waiting for Parallel Bus",
+                        via_parallel_bus=True,
+                    )
+                )
+                continue
             port_key = (c.port or "").strip()
             if port_key and port_key in seen_ports:
                 inv_list.append(

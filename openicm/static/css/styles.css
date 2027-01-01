@@ -1341,7 +1341,71 @@ body.theme-dark .learned-cap-box span { color: #fcd34d; }
 .kpi-clickable:hover { transform: translateY(-2px); box-shadow: 0 8px 22px rgba(15,23,42,0.12); }
 .kpi-clickable:active { transform: translateY(0); }
 #kpiPvMeta { transition: opacity 0.55s ease; }
-#kpiPvMeta.meta-fade-out { opacity: 0; }
+#kpiPvMeta.meta-fade-out, #kpiGridMeta.meta-fade-out, #kpiLoadMeta.meta-fade-out { opacity: 0; }
+#kpiGridMeta, #kpiLoadMeta { transition: opacity 0.52s ease; }
+
+/* High Bluetooth Reset Warning & Live Reset Countdown */
+.pill-bt-warn {
+  background: rgba(239, 68, 68, 0.14) !important;
+  color: #dc2626 !important;
+  border-color: rgba(239, 68, 68, 0.45) !important;
+  opacity: 1 !important;
+  font-weight: 700;
+}
+body.theme-dark .pill-bt-warn { color: #f87171 !important; }
+.pill-bt-countdown {
+  background: rgba(245, 158, 11, 0.15) !important;
+  color: #b45309 !important;
+  border-color: rgba(245, 158, 11, 0.45) !important;
+  opacity: 1 !important;
+  font-weight: 700;
+}
+body.theme-dark .pill-bt-countdown { color: #fbbf24 !important; }
+
+/* Decoded Raw Inverter Command / Modbus Register Field Boxes */
+.raw-decoded-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  gap: 8px;
+}
+.raw-decoded-hdr {
+  grid-column: 1 / -1;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin-top: 2px;
+}
+.raw-field-box {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 7px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.raw-field-box.raw-field-unknown {
+  border-style: dashed;
+  opacity: 0.92;
+}
+.raw-field-lbl {
+  font-size: 0.74rem;
+  color: var(--muted);
+  line-height: 1.25;
+}
+.raw-field-val {
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: var(--text);
+  word-break: break-word;
+}
+.raw-field-sub {
+  font-size: 0.72rem;
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
 .kpi-stats-body { display: flex; flex-direction: column; gap: 12px; max-height: 70vh; overflow-y: auto; padding-right: 4px; }
 .kpi-stat-section { background: var(--surface-alt, rgba(148,163,184,0.08)); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
 .kpi-stat-section h4 { margin: 0 0 8px 0; font-size: 0.86rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
@@ -1498,8 +1562,10 @@ body.reduced-motion .pf-flow.active { animation: none !important; stroke-dasharr
   background: var(--surface-2);
   border: 1px solid var(--border);
   border-radius: 10px;
-  padding: 10px 12px;
+  padding: 10px 14px 10px 30px;
+  margin: 0;
 }
+.ts-steps li.hidden { display: none !important; }
 .ts-steps a { color: var(--accent); font-weight: 600; }
 .ts-remote-box {
   display: flex;

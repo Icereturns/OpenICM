@@ -86,6 +86,24 @@ for boot_cfg in /boot/firmware/config.txt /boot/config.txt; do
     break
   fi
 done
+# Apply BlueZ <= 5.66 stability tuning (ControllerMode=le + GATT Cache=no) to prevent multi-pack BLE lockups
+BLUEZ_VER=$(bluetoothd --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+' | head -n 1 || true)
+if [ -n "$BLUEZ_VER" ] && [ -f /etc/bluetooth/main.conf ]; then
+  BLUEZ_MAJ=$(echo "$BLUEZ_VER" | cut -d. -f1)
+  BLUEZ_MIN=$(echo "$BLUEZ_VER" | cut -d. -f2)
+  if [ "$BLUEZ_MAJ" -lt 5 ] || { [ "$BLUEZ_MAJ" -eq 5 ] && [ "$BLUEZ_MIN" -le 66 ]; }; then
+    sudo sed -i 's/^#ControllerMode = dual/ControllerMode = le/' /etc/bluetooth/main.conf 2>/dev/null || true
+    grep -q '^ControllerMode = le' /etc/bluetooth/main.conf || sudo sed -i '/^\[General\]/a ControllerMode = le' /etc/bluetooth/main.conf 2>/dev/null || true
+    if grep -q '^\[GATT\]' /etc/bluetooth/main.conf; then
+      grep -q '^Cache = no' /etc/bluetooth/main.conf || sudo sed -i '/^\[GATT\]/a Cache = no' /etc/bluetooth/main.conf 2>/dev/null || true
+    else
+      printf '\n[GATT]\nCache = no\n' | sudo tee -a /etc/bluetooth/main.conf >/dev/null
+    fi
+  fi
+fi
+# Allow OpenICM to restart bluetooth.service passwordlessly if built-in radio wedges
+printf '%s ALL=(root) NOPASSWD: /bin/systemctl restart bluetooth, /usr/bin/systemctl restart bluetooth, /usr/bin/hciconfig *\n' "$USER_NAME" | sudo tee /etc/sudoers.d/openicm-bluetooth >/dev/null
+sudo chmod 440 /etc/sudoers.d/openicm-bluetooth 2>/dev/null || true
 sudo systemctl enable --now bluetooth 2>/dev/null || true
 
 # 5. Ensure data directory ownership, create Desktop shortcuts, and start OpenICM services

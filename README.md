@@ -30,7 +30,7 @@ This automatically:
 3. Click **Migrate Pi Startup: ICM → OpenICM**. This safely:
    - Stops legacy ICM and its `RunICM` auto-restart watchdog
    - Backs up `/etc/xdg/autostart/ICM.desktop` (and any user autostart entries) into `~/OpenICM/data/icm_autostart_backup/`
-   - Imports your `ICMSolar.db` (ICM) or `Solar.db` (Manie's original ICC) history and expands your 24-hour `GridTimes.ini` / `ACChargeSettings.ini` into 48 half-hour slots (read-only)
+   - Imports your `ICMSolar.db` (ICM) or `Solar.db` (ICC) history and expands your 24-hour `GridTimes.ini` / `ACChargeSettings.ini` into 48 half-hour slots (read-only)
    - Enables OpenICM to start automatically on boot
 4. Under **Configured Inverters**, click **Scan & Auto-Bind Serial #** to lock each inverter to its hardware serial number (so Raspberry Pi USB re-numbering never scrambles Inverter 1, 2, 3…) and auto-detect your inverter model.
 

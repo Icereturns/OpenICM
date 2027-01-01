@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import glob
 import logging
+import os
+import re
 import struct
 import subprocess
 import sys
@@ -10,6 +13,57 @@ import time
 from typing import Any, Coroutine, Dict, List, Optional, Tuple, TypeVar
 
 _T = TypeVar("_T")
+
+
+def detect_bluez_version() -> Optional[Tuple[int, int]]:
+    """Return installed Linux BlueZ (major, minor) version tuple, or None if unavailable."""
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        res = subprocess.run(
+            ["bluetoothd", "--version"],
+            capture_output=True,
+            text=True,
+            timeout=3.0,
+        )
+        m = re.search(r"(\d+)\.(\d+)", (res.stdout or "") + " " + (res.stderr or ""))
+        if m:
+            return int(m.group(1)), int(m.group(2))
+    except Exception:
+        pass
+    return None
+
+
+def list_bluetooth_adapters() -> List[Dict[str, Any]]:
+    """
+    Enumerate Linux Bluetooth HCI adapters (/sys/class/bluetooth/hci*) and classify
+    each as Built-in (UART/SDIO) vs USB Dongle so users can switch adapters in the UI.
+    """
+    if not sys.platform.startswith("linux"):
+        return []
+    adapters: List[Dict[str, Any]] = []
+    paths = sorted(glob.glob("/sys/class/bluetooth/hci*"))
+    for p in paths:
+        hci = os.path.basename(p)
+        if not re.match(r"^hci\d+$", hci):
+            continue
+        real_dev = ""
+        try:
+            real_dev = os.path.realpath(os.path.join(p, "device"))
+        except Exception:
+            pass
+        is_usb = "/usb" in real_dev.lower()
+        kind = "usb" if is_usb else "builtin"
+        addr = ""
+        try:
+            with open(os.path.join(p, "address"), "r", encoding="utf-8") as fh:
+                addr = fh.read().strip().upper()
+        except Exception:
+            pass
+        tag = "USB Dongle" if is_usb else "Built-in"
+        label = f"{hci} ({tag})" + (f" · {addr}" if addr else "")
+        adapters.append({"id": hci, "label": label, "type": kind, "address": addr})
+    return adapters
 
 
 class _SharedBleLoop:
@@ -31,6 +85,8 @@ class _SharedBleLoop:
         self._resets_today: int = 0
         self._resets_date: str = ""
         self._all_offline_rounds: int = 0
+        self._awaiting_reset: bool = False
+        self._reset_cooldown_sec: float = 300.0
 
     def get_resets_today(self) -> int:
         from datetime import date
@@ -39,6 +95,15 @@ class _SharedBleLoop:
             self._resets_date = today
             self._resets_today = 0
         return self._resets_today
+
+    def get_next_reset_in_sec(self) -> Optional[int]:
+        """Return seconds remaining until the next automatic BlueZ reset, or None if not awaiting reset."""
+        if not self._awaiting_reset:
+            return None
+        if self._last_bt_reset_mono <= 0.0:
+            return 1
+        rem = self._reset_cooldown_sec - (time.monotonic() - self._last_bt_reset_mono)
+        return max(1, int(round(rem)))
 
     def _increment_resets_today(self) -> None:
         from datetime import date
@@ -52,18 +117,20 @@ class _SharedBleLoop:
         """
         Called after each BMS poll round. If ALL configured BLE packs are offline
         for 2 consecutive full rounds (e.g. BlueZ Busy 0x0a), trigger automatic
-        bluetooth.service restart (with a 15-minute cooldown).
+        bluetooth.service restart (with a 5-minute cooldown) and expose countdown.
         """
-        if total_ble <= 0:
+        if total_ble <= 0 or connected_ble > 0:
             self._all_offline_rounds = 0
-            return False
-        if connected_ble > 0:
-            self._all_offline_rounds = 0
+            self._awaiting_reset = False
             return False
         self._all_offline_rounds += 1
         if self._all_offline_rounds >= 2:
-            self._all_offline_rounds = 0
-            return self._maybe_recover_bluez(min_cooldown_sec=900.0, reason="all BLE BMS packs offline")
+            if self._maybe_recover_bluez(min_cooldown_sec=self._reset_cooldown_sec, reason="all BLE BMS packs offline"):
+                self._all_offline_rounds = 0
+                self._awaiting_reset = False
+                return True
+            if sys.platform.startswith("linux"):
+                self._awaiting_reset = True
         return False
 
     def _ensure_started(self) -> asyncio.AbstractEventLoop:
@@ -85,7 +152,7 @@ class _SharedBleLoop:
                 self._thread = t
             return self._loop
 
-    def _maybe_recover_bluez(self, min_cooldown_sec: float = 900.0, reason: str = "BlueZ InProgress/Timeout") -> bool:
+    def _maybe_recover_bluez(self, min_cooldown_sec: float = 300.0, reason: str = "BlueZ InProgress/Timeout") -> bool:
         if not sys.platform.startswith("linux"):
             return False
         now = time.monotonic()
@@ -354,7 +421,7 @@ def parse_jbd_cells(frame: bytes) -> List[float]:
     return cells
 
 
-async def scan_ble_bms_devices(timeout: float = 6.0) -> List[Dict[str, Any]]:
+async def scan_ble_bms_devices(timeout: float = 6.0, adapter: Optional[str] = None) -> List[Dict[str, Any]]:
     """
     Scan nearby Bluetooth Low Energy devices, include unnamed BMS dongles (e.g. older Daly 40:16:*),
     preserve repeat-scan visibility on BlueZ 5.55, and sort strictly by strongest signal (RSSI) first.
@@ -367,7 +434,10 @@ async def scan_ble_bms_devices(timeout: float = 6.0) -> List[Dict[str, Any]]:
     def _on_detect(dev: Any, adv: Any) -> None:
         seen[dev.address] = (dev, adv)
 
-    scanner = BleakScanner(detection_callback=_on_detect)
+    scanner_kwargs: Dict[str, Any] = {"detection_callback": _on_detect}
+    if adapter and sys.platform.startswith("linux"):
+        scanner_kwargs["adapter"] = str(adapter).strip()
+    scanner = BleakScanner(**scanner_kwargs)
     await scanner.start()
     try:
         await asyncio.sleep(max(2.0, float(timeout)))
@@ -421,14 +491,22 @@ def get_ble_resets_today() -> int:
     return _SHARED_BLE.get_resets_today()
 
 
+def get_ble_next_reset_in_sec() -> Optional[int]:
+    """Return seconds remaining until the next automatic BlueZ reset, or None if not awaiting reset."""
+    return _SHARED_BLE.get_next_reset_in_sec()
+
+
 def report_ble_bank_round(total_ble: int, connected_ble: int) -> bool:
     """Report a completed BLE bank poll round to trigger auto-recovery if all BLE packs drop offline."""
     return _SHARED_BLE.report_bank_round(total_ble, connected_ble)
 
 
-def scan_ble_bms_devices_sync(timeout: float = 6.0) -> List[Dict[str, Any]]:
+def scan_ble_bms_devices_sync(timeout: float = 6.0, adapter: Optional[str] = None) -> List[Dict[str, Any]]:
     """Run BLE scan serialized on the shared BLE event loop with a hard timeout so it never collides with polling."""
-    return _SHARED_BLE.run(scan_ble_bms_devices(timeout=timeout), timeout=max(15.0, float(timeout) + 10.0))
+    return _SHARED_BLE.run(
+        scan_ble_bms_devices(timeout=timeout, adapter=adapter),
+        timeout=max(15.0, float(timeout) + 10.0),
+    )
 
 
 class BluetoothBMSDriver(BMSDriver):
@@ -440,10 +518,11 @@ class BluetoothBMSDriver(BMSDriver):
          exceeding BLE simultaneous-connection limits.
     """
 
-    def __init__(self, cfg: Dict[str, Any], protocol: str = "jk_ble"):
+    def __init__(self, cfg: Dict[str, Any], protocol: str = "jk_ble", adapter: str = ""):
         self.cfg = cfg
         self.protocol = protocol.lower()
         self.driver_name = self.protocol
+        self.adapter = str(adapter or cfg.get("ble_adapter") or "").strip()
         self.mac_address = str(cfg.get("port") or cfg.get("ble_address") or "").strip()
         self.name = str(cfg.get("name") or f"BLE BMS ({self.mac_address[-5:] or 'Unset'})")
         self.capacity_ah = float(cfg.get("capacity_ah", 280.0))
@@ -454,6 +533,12 @@ class BluetoothBMSDriver(BMSDriver):
         self._consecutive_failures: int = 0
         self._cached_tel: Optional[BMSTelemetry] = None
         self.paused_until_mono: float = 0.0
+
+    def _client_kwargs(self, timeout: float) -> Dict[str, Any]:
+        kw: Dict[str, Any] = {"timeout": timeout}
+        if self.adapter and sys.platform.startswith("linux"):
+            kw["adapter"] = self.adapter
+        return kw
 
     def configure_round_robin(self, total_ble_packs: int, slot_index: int) -> None:
         """Auto-scale poll interval & stagger startup across multi-pack BLE banks to prevent BlueZ Busy (0x0a)."""
@@ -495,7 +580,7 @@ class BluetoothBMSDriver(BMSDriver):
             if pos != -1 and len(buf) - pos >= 210:
                 done_ev.set()
 
-        client = BleakClient(self.mac_address, timeout=10.0)
+        client = BleakClient(self.mac_address, **self._client_kwargs(10.0))
         await client.connect()
         try:
             await client.start_notify(JK_CHAR_UUID, _on_notify)
@@ -511,7 +596,8 @@ class BluetoothBMSDriver(BMSDriver):
                 await client.stop_notify(JK_CHAR_UUID)
             except Exception:
                 pass
-            await asyncio.sleep(0.3)
+            # Drain pause so in-flight 300-byte JK packets finish before disconnect (reduces BlueZ Busy 0x0a)
+            await asyncio.sleep(0.8)
         finally:
             try:
                 await asyncio.wait_for(client.disconnect(), timeout=4.0)
@@ -548,7 +634,7 @@ class BluetoothBMSDriver(BMSDriver):
                 if len(chunk) == 13 and chunk[0] == 0xA5:
                     frames.append(chunk)
 
-        client = BleakClient(self.mac_address, timeout=8.0)
+        client = BleakClient(self.mac_address, **self._client_kwargs(8.0))
         await client.connect()
         try:
             await client.start_notify(DALY_NOTIFY_UUID, _on_notify)
@@ -629,7 +715,7 @@ class BluetoothBMSDriver(BMSDriver):
         req_basic = bytes([0xDD, 0xA5, 0x03, 0x00, 0xFF, 0xFD, 0x77])
         req_cells = bytes([0xDD, 0xA5, 0x04, 0x00, 0xFF, 0xFC, 0x77])
 
-        async with BleakClient(self.mac_address, timeout=8.0) as client:
+        async with BleakClient(self.mac_address, **self._client_kwargs(8.0)) as client:
             await client.start_notify(JBD_NOTIFY_UUID, _on_notify)
             await client.write_gatt_char(JBD_WRITE_UUID, req_basic, response=False)
             await asyncio.sleep(0.5)
@@ -731,12 +817,13 @@ class BluetoothBMSDriver(BMSDriver):
                     )
                 except Exception:
                     pass
-            # Hold last valid readings across brief transient BLE hiccups (up to 3 misses / 120s)
-            # so dashboard & BMS tiles never flash to 0 between round-robin cycles.
+            # Hold last valid readings across brief transient BLE hiccups (scaled with multi-pack cycle time)
+            # so dashboard & BMS tiles never flash 0% / 0A / 0mV during normal round-robin rotation.
+            hold_window_sec = max(180.0, self.poll_interval_sec * 3.5)
             if (
                 self._cached_tel is not None
                 and self._consecutive_failures <= 3
-                and (now - self._last_success_mono) < 120.0
+                and (now - self._last_success_mono) < hold_window_sec
             ):
                 return self._cached_tel
             return BMSTelemetry(

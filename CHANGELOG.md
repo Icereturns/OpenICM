@@ -1,5 +1,28 @@
 # OpenICM Changelog
 
+## v2.0.2 (2027-01-01)
+### New Features & Improvements
+- **Harmonized KPI Breathing & Global `kWh` ↔ `Ah` Energy Unit Switch:**
+  - Added an **Energy Unit** selector (`Kilowatt-Hours (kWh)` default vs. `Amp-Hours (Ah)`) beside the Temperature Unit selector in **Settings & Import**.
+  - Harmonized breathing status lines across all 4 Dashboard KPIs (**Solar PV**, **Battery**, **Grid**, and **Home Load**) so Grid and Home Load also show today's cumulative energy and Battery remaining/to-go matches the selected unit.
+  - Switching between `kWh` and `Ah` flips the primary bold figure and secondary bracketed figure everywhere paired units appear (History 5-card tiles, 24-Hour Breakdown, Power Flow, and Deep Statistics), and switches the History metric dropdown (`Energy (kWh)` ↔ `Energy (Ah)`), plotted History chart series, and Off-Grid daily average pill.
+- **Family-Aware Raw Command / Modbus Register Console + Decoded Field Boxes:**
+  - Automatically hides Voltronic ASCII buttons when a **Deye / SunSynk / Sol-Ark** or **Growatt** Modbus inverter is selected and swaps in **Modbus RTU** quick read presets (`READ <addr> <count>` / `READ_IN <addr> <count>`), a categorized Advanced Register Reference drawer, and an active manual register input box.
+  - Keeps the raw response untouched on top for easy copy/paste to forums, and adds a **Decoded Field-Box Grid** directly underneath for both **Voltronic/Axpert** and **Modbus** responses — annotating known fields/registers with labels and units, and cleanly splitting unknown/unmapped commands into numbered boxes (`Field #1`, `Field #2`… or `Reg N` with uint/signed/hex) to help map new inverter commands.
+- **Multi-Adapter Bluetooth Selector (`hci0` vs `hci1` USB Dongle):** Automatically detects multiple Linux Bluetooth radios via `/sys/class/bluetooth/hci*`. Hidden when only 1 adapter is present; appears automatically in **Settings → BMS Bank** if a USB Bluetooth dongle is plugged in, passing `adapter=` directly to `BleakClient` and `BleakScanner` with no SSH required.
+- **Bluetooth BLE Multi-Pack Reliability & Faster Recovery:**
+  - Scaled the BLE cache-hold timeout dynamically with bank cycle time (`max(180s, poll_interval × 3.5)`) so multi-pack banks do not flash `0% / 0A / 0mV` during normal round-robin rotation.
+  - Lowered automatic `bluetooth.service` recovery cooldown from 15 minutes to **5 minutes** and added a live countdown on the reset badge (**`BT reset in Xm Ys (N today)`**).
+  - Highlighted high daily Bluetooth reset counts (`≥ 5/day`) in red with **`BT resets today: N — Try USB BT dongle or RS485`**.
+  - Added version-gated **BlueZ (`≤ 5.66`)** stability tuning (`ControllerMode = le` + `[GATT] Cache = no`) in `scripts/install_pi.sh` and increased JK BLE's post-`stop_notify()` drain pause from `0.3s` to `0.8s`.
+- **Single-USB Parallel Bus Auto-Discovery (Pi Zero / Minimal Setups):** During **Scan & Auto-Bind** on Voltronic (`PI30`/`PI30MAX`/`PI18`), queries `QPGS0..QPGS8` (`PGS0..PGS8`) to automatically discover parallel siblings on the parallel bus and bind them with `transport: "parallel_bus"` so a multi-inverter parallel stack can run off a single USB cable.
+- **Tailscale, Tariff Default & ICC/ICM Wording Polish:**
+  - Converted Tailscale setup steps to a dynamic auto-renumbering `<ol>` list that hides the Raspberry Pi install step automatically once Tailscale is installed (1–4 → 1–3).
+  - Renamed the Tariff API Provider `Disabled` option to **`None (Do Not Fetch Online Rates)`** and made it the default for fresh worldwide installs.
+  - Cleaned up legacy migration wording to `(ICC)` and updated Pi Switchover / Emergency Revert buttons to **`ICC / ICM`**.
+
+---
+
 ## v2.0.1 (2026-12-31)
 ### Fixes & Improvements
 - **Bluetooth BLE Multi-Pack Reliability (`Failed to disconnect device: Busy 0x0a`):**

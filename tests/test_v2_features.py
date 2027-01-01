@@ -300,3 +300,69 @@ def test_soc_tracker_waiting_for_bms():
     # Once a live BMS packet arrives, waiting_for_bms becomes False
     st1 = tracker.get_status(settings, {"connected_count": 1, "total_packs": 1, "weighted_soc": 72.0})
     assert st1["waiting_for_bms"] is False
+
+
+def test_v202_defaults_tariff_none_and_energy_unit_kwh():
+    from openicm.config import DEFAULT_SETTINGS
+
+    assert DEFAULT_SETTINGS["tariff"]["provider"] == "none"
+    assert DEFAULT_SETTINGS["system"]["energy_unit"] == "kwh"
+    assert DEFAULT_SETTINGS["bms"]["ble_adapter"] == ""
+
+
+def test_v202_ble_5min_cooldown_and_countdown(monkeypatch):
+    import time
+    from openicm.bms.ble_bms import _SharedBleLoop
+
+    loop = _SharedBleLoop()
+    assert loop._reset_cooldown_sec == 300.0
+    assert loop.get_next_reset_in_sec() is None
+
+    # Simulate Linux with a recent reset 100s ago -> 2 offline rounds should set awaiting_reset (~200s remaining)
+    monkeypatch.setattr("openicm.bms.ble_bms.sys.platform", "linux")
+    loop._last_bt_reset_mono = time.monotonic() - 100.0
+    assert loop.report_bank_round(6, 0) is False
+    assert loop.report_bank_round(6, 0) is False
+    rem = loop.get_next_reset_in_sec()
+    assert rem is not None and 190 <= rem <= 205
+
+    # Once any pack reconnects, countdown clears immediately
+    assert loop.report_bank_round(6, 1) is False
+    assert loop.get_next_reset_in_sec() is None
+
+
+def test_v202_modbus_raw_read_commands():
+    from openicm.drivers.deye_modbus import DeyeModbusDriver
+    from openicm.drivers.growatt_modbus import GrowattModbusDriver
+
+    class _FakeBus:
+        def read_registers(self, addr, cnt, func_code=0x03, timeout=1.0):
+            return [addr + i for i in range(cnt)]
+
+    deye = DeyeModbusDriver({"inverters": [{"id": 1, "name": "Deye 1", "port": "/dev/ttyUSB0"}]})
+    deye.units[0]["bus"] = _FakeBus()
+    ok, resp = deye.send_raw_command("READ 182 3", inverter_id=1)
+    assert ok is True
+    assert resp == "Reg 182..184 (FC03): [182, 183, 184]"
+
+    grow = GrowattModbusDriver({"inverters": [{"id": 1, "name": "Growatt 1", "port": "/dev/ttyUSB0"}]})
+    grow.units[0]["bus"] = _FakeBus()
+    ok2, resp2 = grow.send_raw_command("READ_IN 0 4", inverter_id=1)
+    assert ok2 is True
+    assert resp2 == "Reg 0..3 (FC04): [0, 1, 2, 3]"
+
+
+def test_v202_pi30_parallel_bus_transport_skips_usb_open():
+    from openicm.drivers.voltronic_pi30 import _PI30PortConnection
+
+    conn = _PI30PortConnection({
+        "id": 2,
+        "name": "Inverter 2",
+        "port": "parallel_bus",
+        "transport": "parallel_bus",
+        "serial_number": "92932201100002",
+    })
+    # Must open cleanly without touching serial/hidraw
+    conn.open()
+    assert conn._ser is None
+    assert conn._hid_fd is None

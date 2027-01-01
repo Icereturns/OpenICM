@@ -27,7 +27,9 @@ from openicm.bms.base import BMSDriver, BMSTelemetry
 from openicm.bms.ble_bms import (
     BLEAK_AVAILABLE,
     BluetoothBMSDriver,
+    get_ble_next_reset_in_sec,
     get_ble_resets_today,
+    list_bluetooth_adapters,
     report_ble_bank_round,
     scan_ble_bms_devices_sync,
 )
@@ -158,7 +160,7 @@ class OpenICMRuntime:
         # Both voltronic_pi30 and voltronic_pi30max use VoltronicPI30Driver
         return VoltronicPI30Driver(hw)
 
-    def _build_single_bms(self, pack_cfg: Dict[str, Any]) -> Optional[BMSDriver]:
+    def _build_single_bms(self, pack_cfg: Dict[str, Any], ble_adapter: str = "") -> Optional[BMSDriver]:
         drv = str(pack_cfg.get("driver", "none")).lower()
         if drv == "simulator":
             return SimulatorBMSDriver(pack_cfg) if DEV_MODE else None
@@ -173,12 +175,13 @@ class OpenICMRuntime:
         if drv == "seplos_pace":
             return SeplosPaceBMSDriver(pack_cfg)
         if drv in ("jk_ble", "daly_ble", "jbd_ble"):
-            return BluetoothBMSDriver(pack_cfg, protocol=drv)
+            return BluetoothBMSDriver(pack_cfg, protocol=drv, adapter=ble_adapter)
         return None
 
     def _build_bms_drivers(self) -> List[tuple]:
         settings = self.db.get_settings()
         bms_cfg = settings.get("bms", {})
+        ble_adapter = str(bms_cfg.get("ble_adapter") or "").strip()
         packs = bms_cfg.get("packs")
         if packs is None:
             # Backward compatibility for single-pack configs
@@ -190,7 +193,7 @@ class OpenICMRuntime:
         for idx, p in enumerate(packs):
             pid = int(p.get("id", idx + 1))
             pname = str(p.get("name") or f"Battery {pid}")
-            drv = self._build_single_bms(p)
+            drv = self._build_single_bms(p, ble_adapter=ble_adapter)
             if drv is not None:
                 drivers.append((pid, pname, drv))
         ble_drivers = [d for _, _, d in drivers if isinstance(d, BluetoothBMSDriver)]
@@ -297,6 +300,7 @@ class OpenICMRuntime:
             "last_tariff_refresh": self.last_tariff_refresh,
             "last_tariff_error": self.last_tariff_error,
             "site_name": settings.get("system", {}).get("site_name", "OpenICM"),
+            "energy_unit": str(settings.get("system", {}).get("energy_unit") or "kwh"),
             "currency_symbol": settings.get("system", {}).get("currency_symbol", "£"),
             "tariff_unit": settings.get("system", {}).get("tariff_unit", "p/kWh"),
             "timezone": tz_name,
@@ -314,12 +318,16 @@ class OpenICMRuntime:
         ble_drvs = [d for _, _, d in self.bms_drivers if isinstance(d, BluetoothBMSDriver)]
         now = time.monotonic()
         rem = max((max(0.0, d.paused_until_mono - now) for d in ble_drvs), default=0.0)
+        bms_cfg = self.db.get_settings().get("bms", {})
         return {
             "bleak_available": BLEAK_AVAILABLE,
             "ble_pack_count": len(ble_drvs),
             "paused": rem > 0.5,
             "pause_remaining_sec": int(round(rem)),
             "resets_today": get_ble_resets_today(),
+            "next_reset_in_sec": get_ble_next_reset_in_sec(),
+            "adapters": list_bluetooth_adapters(),
+            "selected_adapter": str(bms_cfg.get("ble_adapter") or ""),
         }
 
     async def _broadcast_ws(self, payload: Dict[str, Any]) -> None:
@@ -1545,7 +1553,8 @@ async def apply_staged_update():
 async def scan_ble_bms(timeout: float = Query(6.0, ge=2.0, le=12.0)):
     """Scan nearby Bluetooth Low Energy (BLE) BMS packs using the serialized shared BLE loop."""
     try:
-        devices = await _to_thread(scan_ble_bms_devices_sync, timeout)
+        ble_adapter = str(runtime.db.get_settings().get("bms", {}).get("ble_adapter") or "").strip() or None
+        devices = await _to_thread(scan_ble_bms_devices_sync, timeout, ble_adapter)
         return {"ok": True, "bleak_available": BLEAK_AVAILABLE, "devices": devices}
     except Exception as exc:
         err_lines = str(exc).splitlines()

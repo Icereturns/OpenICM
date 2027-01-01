@@ -40,8 +40,40 @@ let _battMetaFadeTimer = null;
 let _pvMetaStates = ['Max 11.0 kW'];
 let _pvMetaIdx = 0;
 let _pvMetaFadeTimer = null;
+let _gridMetaStates = ['Grid Present'];
+let _gridMetaIdx = 0;
+let _gridMetaFadeTimer = null;
+let _loadMetaStates = ['Max temp: --'];
+let _loadMetaIdx = 0;
+let _loadMetaFadeTimer = null;
 let latestStatusData = null;
 let tempUnit = (localStorage.getItem('openicm_temp_unit') || 'C').toUpperCase() === 'F' ? 'F' : 'C';
+let energyUnit = (localStorage.getItem('openicm_energy_unit') || 'kwh').toLowerCase() === 'ah' ? 'ah' : 'kwh';
+
+function isAhMode() {
+  return energyUnit === 'ah';
+}
+
+function fmtEnergyPrimary(kwh, dec = 1) {
+  const k = Number(kwh || 0);
+  if (isAhMode()) return `${Math.round(kwhToAh(k))} Ah`;
+  return `${k.toFixed(dec)} kWh`;
+}
+
+function fmtEnergySecondary(kwh, dec = 1) {
+  const k = Number(kwh || 0);
+  if (isAhMode()) return `(${k.toFixed(dec)} kWh)`;
+  return `(${Math.round(kwhToAh(k))} Ah)`;
+}
+
+function syncEnergyUnitLabels() {
+  if ($('setEnergyUnit')) $('setEnergyUnit').value = energyUnit;
+  const sel = $('historyMetricSelect');
+  if (sel) {
+    const opt = sel.querySelector('option[value="energy"]');
+    if (opt) opt.textContent = isAhMode() ? 'Energy (Ah)' : 'Energy (kWh)';
+  }
+}
 
 function tempUnitLabel() {
   return tempUnit === 'F' ? '°F' : '°C';
@@ -76,11 +108,13 @@ function ahToKwh(ah) {
 
 function fmtKwhAh(kwh, dec = 2) {
   const k = Number(kwh || 0);
+  if (isAhMode()) return `${Math.round(kwhToAh(k))} Ah (${k.toFixed(dec)} kWh)`;
   return `${k.toFixed(dec)} kWh (${Math.round(kwhToAh(k))} Ah)`;
 }
 
 function fmtAhKwh(ah, dec = 0) {
   const a = Number(ah || 0);
+  if (!isAhMode()) return `${ahToKwh(a).toFixed(1)} kWh (${a.toFixed(dec)} Ah)`;
   return `${a.toFixed(dec)} Ah (${ahToKwh(a).toFixed(1)} kWh)`;
 }
 
@@ -316,6 +350,16 @@ function connectWS() {
 function renderStatus(data) {
   latestStatusData = data;
   isDevMode = !!data.dev_mode;
+  if (data.energy_unit) {
+    const srvUnit = String(data.energy_unit).toLowerCase() === 'ah' ? 'ah' : 'kwh';
+    if (srvUnit !== energyUnit) {
+      energyUnit = srvUnit;
+      localStorage.setItem('openicm_energy_unit', energyUnit);
+    }
+  }
+  syncEnergyUnitLabels();
+  if (data.active_model) activeModelSpec = data.active_model;
+  updateRawConsoleForFamily();
   $('siteName').textContent = data.site_name || 'OpenICM';
   if (data.version && $('aboutVersion')) {
     $('aboutVersion').textContent = `v${data.version}`;
@@ -371,11 +415,11 @@ function renderStatus(data) {
   const ts = data.today_solar || {};
   const peakTodayW = Math.max(Number(ts.peak_pv_w || 0), Number(tel.total_pv_w || 0));
   const peakStr = peakTodayW >= 1000 ? `${(peakTodayW / 1000).toFixed(2)} kW` : `${Math.round(peakTodayW)} W`;
-  const todayKwhStr = `${Number(ts.pv_kwh || 0).toFixed(1)} kWh`;
+  const todayPvStr = fmtEnergyPrimary(ts.pv_kwh || 0, 1);
   _pvMetaStates = [
     `Max ${(pvMaxW / 1000).toFixed(1)} kW`,
     `Peak today: ${peakStr}`,
-    `Today: ${todayKwhStr}`,
+    `Today: ${todayPvStr}`,
   ];
   if (_pvMetaIdx >= _pvMetaStates.length) _pvMetaIdx = 0;
   const pvMetaEl = $('kpiPvMeta');
@@ -434,14 +478,20 @@ function renderStatus(data) {
   const liveBattAmps = Number(tel.battery_amps || 0);
   if (remAh !== null && capAh !== null) {
     if (battState === 'Discharging') {
-      states.push(`${Math.max(0, Math.round(remAh))} Ah remaining`);
+      const remLabel = isAhMode()
+        ? `${Math.max(0, Math.round(remAh))} Ah remaining`
+        : `${Math.max(0, ahToKwh(remAh)).toFixed(1)} kWh remaining`;
+      states.push(remLabel);
       if (liveBattAmps <= -1.0 && remAh > 0) {
         const eta = fmtEtaHours(remAh / Math.abs(liveBattAmps));
         if (eta) states.push(`${eta} to empty`);
       }
     } else if (battState === 'Charging') {
       const toGo = Math.max(0, capAh - remAh);
-      states.push(`${Math.round(toGo)} Ah to go`);
+      const toGoLabel = isAhMode()
+        ? `${Math.round(toGo)} Ah to go`
+        : `${ahToKwh(toGo).toFixed(1)} kWh to go`;
+      states.push(toGoLabel);
       if (liveBattAmps >= 1.0 && toGo > 0) {
         const eta = fmtEtaHours(toGo / liveBattAmps);
         if (eta) states.push(`${eta} to full`);
@@ -467,7 +517,16 @@ function renderStatus(data) {
   const gridAmps = tel.grid_voltage > 10 ? (tel.total_grid_w / tel.grid_voltage) : 0;
   $('kpiGridW').textContent = `${Math.round(tel.total_grid_w)} W`;
   $('kpiGridPct').textContent = `${gridPct.toFixed(0)}%`;
-  $('kpiGridMeta').textContent = tel.total_grid_w > 20 ? 'Importing' : (tel.grid_voltage > 100 ? 'Grid Present' : 'Offline');
+  const gridBaseState = tel.total_grid_w > 20 ? 'Importing' : (tel.total_grid_w < -20 ? 'Exporting' : (tel.grid_voltage > 100 ? 'Grid Present' : 'Offline'));
+  _gridMetaStates = [
+    gridBaseState,
+    `Today: ${fmtEnergyPrimary(ts.grid_kwh || 0, 1)}`,
+  ];
+  if (_gridMetaIdx >= _gridMetaStates.length) _gridMetaIdx = 0;
+  const gridMetaEl = $('kpiGridMeta');
+  if (gridMetaEl && !gridMetaEl.classList.contains('meta-fade-out')) {
+    gridMetaEl.textContent = _gridMetaStates[_gridMetaIdx] || gridBaseState;
+  }
   $('kpiGridV').textContent = `${tel.grid_voltage.toFixed(1)} V`;
   $('kpiGridA').textContent = `${gridAmps.toFixed(1)} A`;
   $('kpiGridHz').textContent = `${tel.grid_frequency.toFixed(1)} Hz`;
@@ -476,7 +535,15 @@ function renderStatus(data) {
   // 4. Home Load right-hand Volts/Amps/Hertz column + progressive pastel utilization bar
   // Exclude charger_only units from the load % denominator so standalone chargers don't dilute Home Load %
   $('kpiLoadW').textContent = `${Math.round(tel.total_load_w)} W`;
-  $('kpiLoadMeta').textContent = `Max temp: ${fmtTemp(tel.max_temp_c, 0)}`;
+  _loadMetaStates = [
+    `Max temp: ${fmtTemp(tel.max_temp_c, 0)}`,
+    `Today: ${fmtEnergyPrimary(ts.load_kwh || 0, 1)}`,
+  ];
+  if (_loadMetaIdx >= _loadMetaStates.length) _loadMetaIdx = 0;
+  const loadMetaEl = $('kpiLoadMeta');
+  if (loadMetaEl && !loadMetaEl.classList.contains('meta-fade-out')) {
+    loadMetaEl.textContent = _loadMetaStates[_loadMetaIdx] || _loadMetaStates[0];
+  }
   const loadBearingInvs = connectedInvs.filter(i => i.role !== 'charger_only');
   const activeLoadInvs = loadBearingInvs.length ? loadBearingInvs : connectedInvs;
   const outVolts = activeLoadInvs.length
@@ -794,8 +861,8 @@ function renderPowerFlow(data) {
   }
   setText('pfGridTariff', gridSchedTxt);
   const gridKwh = Number(ts.grid_kwh || 0);
-  setText('pfGridToday', `Today: ${gridKwh.toFixed(1)} kWh`);
-  setText('pfGridTodayAh', `(${Math.round(kwhToAh(gridKwh))} Ah)`);
+  setText('pfGridToday', `Today: ${fmtEnergyPrimary(gridKwh, 1)}`);
+  setText('pfGridTodayAh', fmtEnergySecondary(gridKwh, 1));
 
   // Capability-gated Generator (Dual AC Input) & Non-Critical / Smart Load (Dual AC Output)
   // Default 'auto': only shown when live AC In 2 / AC Out 2 activity is detected, with manual Show/Hide override!
@@ -848,7 +915,14 @@ function renderPowerFlow(data) {
   if (socInfo.mode === 'rs485' && bank && bank.connected_count > 0) remAh = Number(bank.total_remaining_ah || 0);
   else if (socInfo.mode === 'coulomb' && !socInfo.waiting_for_cycle) remAh = Number(socInfo.remaining_ah || 0);
   setText('pfBattAh', remAh != null ? `Remaining: ${fmtAhKwh(remAh, 0)}` : `SOC: ${waitingSoc ? 'Waiting...' : socPct.toFixed(0) + '%'}`);
-  setText('pfBattToday', `Today: +${Number(ts.battery_charge_kwh || 0).toFixed(1)} / -${Number(ts.battery_discharge_kwh || 0).toFixed(1)} kWh`);
+  const chgToday = Number(ts.battery_charge_kwh || 0);
+  const disToday = Number(ts.battery_discharge_kwh || 0);
+  setText(
+    'pfBattToday',
+    isAhMode()
+      ? `Today: +${Math.round(kwhToAh(chgToday))} / -${Math.round(kwhToAh(disToday))} Ah`
+      : `Today: +${chgToday.toFixed(1)} / -${disToday.toFixed(1)} kWh`,
+  );
 
   // Right Home Load node (kWh & Ah on clean non-overflowing lines!)
   const loadW = Math.round(tel.total_load_w || 0);
@@ -861,8 +935,8 @@ function renderPowerFlow(data) {
   setText('pfLoadW', `${loadW} W`);
   setText('pfLoadPct', `${loadPct.toFixed(0)}% Load`);
   setText('pfLoadVA', `${loadV.toFixed(1)} V · ${loadA.toFixed(1)} A`);
-  setText('pfLoadToday', `Today: ${loadKwh.toFixed(1)} kWh`);
-  setText('pfLoadTodayAh', `(${Math.round(kwhToAh(loadKwh))} Ah)`);
+  setText('pfLoadToday', `Today: ${fmtEnergyPrimary(loadKwh, 1)}`);
+  setText('pfLoadTodayAh', fmtEnergySecondary(loadKwh, 1));
 
   // Animated flow paths
   const setFlow = (id, active, reverse = false, extraCls = null) => {
@@ -2289,9 +2363,11 @@ function buildEnergyDatasets(pvArr, battArr, gridArr, loadArr) {
   const th = getChartTheme();
   const isLine = currentHistoryChartType === 'line' || currentHistoryChartType === 'area';
   const fill = currentHistoryChartType === 'area';
+  const u = isAhMode() ? 'Ah' : 'kWh';
+  const conv = (arr) => isAhMode() ? arr.map(v => Math.round(kwhToAh(v))) : arr;
   const mk = (label, data, color, fillColor) => ({
     label,
-    data,
+    data: conv(data),
     borderColor: color,
     backgroundColor: isLine ? fillColor : color,
     fill,
@@ -2299,10 +2375,10 @@ function buildEnergyDatasets(pvArr, battArr, gridArr, loadArr) {
     pointRadius: isLine ? 2 : 0,
   });
   return [
-    mk('Solar PV (kWh)', pvArr, '#f59e0b', 'rgba(245, 158, 11, 0.18)'),
-    mk('Batt Chg (kWh)', battArr, '#10b981', 'rgba(16, 185, 129, 0.18)'),
-    mk('Grid (kWh)', gridArr, '#ef4444', 'rgba(239, 68, 68, 0.18)'),
-    mk('Home Load (kWh)', loadArr, th.loadColor, 'rgba(124, 58, 237, 0.16)'),
+    mk(`Solar PV (${u})`, pvArr, '#f59e0b', 'rgba(245, 158, 11, 0.18)'),
+    mk(`Batt Chg (${u})`, battArr, '#10b981', 'rgba(16, 185, 129, 0.18)'),
+    mk(`Grid (${u})`, gridArr, '#ef4444', 'rgba(239, 68, 68, 0.18)'),
+    mk(`Home Load (${u})`, loadArr, th.loadColor, 'rgba(124, 58, 237, 0.16)'),
   ];
 }
 
@@ -2410,8 +2486,8 @@ async function loadHistory(period = 'daily', days = 30, startDate = null, endDat
     const t = res.totals || {};
     const setHistTile = (id, val) => {
       const k = Number(val || 0);
-      if ($(id)) $(id).textContent = `${k.toFixed(1)} kWh`;
-      if ($(`${id}Ah`)) $(`${id}Ah`).textContent = `(${Math.round(kwhToAh(k))} Ah)`;
+      if ($(id)) $(id).textContent = fmtEnergyPrimary(k, 1);
+      if ($(`${id}Ah`)) $(`${id}Ah`).textContent = fmtEnergySecondary(k, 1);
     };
     setHistTile('histTotGrid', t.grid_kwh);
     setHistTile('histTotLoad', t.load_kwh);
@@ -2424,7 +2500,10 @@ async function loadHistory(period = 'daily', days = 30, startDate = null, endDat
       const totPv = Number(t.pv_kwh || 0);
       const offGridPct = totLoad > 0.1 ? Math.max(0, Math.min(100, Math.round((1 - (totGrid / totLoad)) * 100))) : 0;
       const numDays = Math.max(1, currentHistoryItems.length);
-      const avgPv = (period === 'daily') ? ` · Avg ${(totPv / numDays).toFixed(1)} kWh/d Solar` : '';
+      const avgPvVal = isAhMode()
+        ? `${Math.round(kwhToAh(totPv / numDays))} Ah/d`
+        : `${(totPv / numDays).toFixed(1)} kWh/d`;
+      const avgPv = (period === 'daily') ? ` · Avg ${avgPvVal} Solar` : '';
       $('histSelfSuffPill').textContent = `${offGridPct}% Off-Grid${avgPv}`;
     }
     tempPanEndIdx = null;
@@ -2632,8 +2711,8 @@ async function loadDayDetail(dateStr) {
     const dayDis = d ? Number(d.battery_discharge_kwh || 0) : sumH('discharge_kwh');
     const setDayTile = (id, val) => {
       const k = Number(val || 0);
-      if ($(id)) $(id).textContent = `${k.toFixed(2)} kWh`;
-      if ($(`${id}Ah`)) $(`${id}Ah`).textContent = `(${Math.round(kwhToAh(k))} Ah)`;
+      if ($(id)) $(id).textContent = fmtEnergyPrimary(k, 2);
+      if ($(`${id}Ah`)) $(`${id}Ah`).textContent = fmtEnergySecondary(k, 2);
     };
     setDayTile('dayTotGrid', dayGrid);
     setDayTile('dayTotLoad', dayLoad);
@@ -2842,6 +2921,306 @@ const ADV_CMD_CAUTION = [
   ['PF', 'DANGER: Factory Reset — wipes ALL custom voltages, limits, and parallel settings!'],
 ];
 
+const MODBUS_DEYE_QUICK = [
+  ['READ 3 5', 'Serial (READ 3 5)'],
+  ['READ 182 10', 'Batt & PV (READ 182 10)'],
+  ['READ 166 14', 'Grid & Load (READ 166 14)'],
+  ['READ 142 3', 'Work Mode (READ 142 3)'],
+  ['READ 133 1', 'GEN / Smart (READ 133 1)'],
+  ['READ 59 1', 'Run State (READ 59 1)'],
+  ['READ 90 2', 'Temps (READ 90 2)'],
+];
+const MODBUS_DEYE_ADV_READ = [
+  ['READ 3 5', 'Inverter Serial Number (5 ASCII regs)'],
+  ['READ 59 1', 'Run State (0=Standby, 2=Normal, 4=Fault)'],
+  ['READ 90 2', 'DC-DC & IGBT Heatsink Temperatures (0.1°C - 100)'],
+  ['READ 133 1', 'GEN / Smart Load Port Mode'],
+  ['READ 142 3', 'Work Mode, Solar Export & Zero-Export Limit'],
+  ['READ 157 1', 'AC Output Voltage (0.1 V)'],
+  ['READ 166 14', 'Grid Voltage, Grid W, Inverter W, Load W, Grid Hz'],
+  ['READ 182 10', 'Battery Temp, Voltage, SOC, PV1/PV2 W, Batt W & A'],
+  ['READ 200 20', 'Battery Charge Voltages, Currents & Shutdown Thresholds'],
+  ['READ 230 15', 'Grid Charge Current, Enable & Energy Pattern'],
+];
+const MODBUS_DEYE_ADV_WRITE = [
+  ['READ 243 1', 'Read Energy Pattern (0=Batt First, 1=Load First)'],
+  ['READ 232 1', 'Read Grid Charge Enable (0=Off, 1=On)'],
+  ['READ 230 1', 'Read Max AC Grid Charge Current (A)'],
+  ['READ 210 1', 'Read Max Total Battery Charge Current (A)'],
+];
+const MODBUS_DEYE_ADV_CAUTION = [
+  ['READ 201 3', 'Verify Float (201) & Absorption (202) Voltage Regs (0.01 V)'],
+  ['READ 218 2', 'Verify Low Battery / Back-to-Grid Voltage Regs'],
+];
+
+const MODBUS_GROWATT_QUICK = [
+  ['READ 23 5', 'Serial (READ 23 5)'],
+  ['READ_IN 0 37', 'SPF Live Block (READ_IN 0 37)'],
+  ['READ 0 10', 'Priorities & Limits (READ 0 10)'],
+  ['READ 34 6', 'Charge Amps & Volts (READ 34 6)'],
+];
+const MODBUS_GROWATT_ADV_READ = [
+  ['READ 23 5', 'Inverter Serial Number (Holding Regs 23..27)'],
+  ['READ_IN 0 16', 'Status, PV1/PV2 V & W, Load W & VA (Input Regs 0..15)'],
+  ['READ_IN 17 20', 'Battery V/SOC, Grid V/Hz, Out V/Hz, Temp, Load %, Grid W'],
+  ['READ_IN 0 37', 'Full SPF Live Telemetry Block (Input Regs 0..36)'],
+  ['READ 0 10', 'Output Priority (1), Charge Priority (2), Back-to-Grid/Batt (4..5)'],
+  ['READ 34 6', 'Max Total Amps (34), Bulk V (35), Float V (36), Max AC Amps (38)'],
+];
+const MODBUS_GROWATT_ADV_WRITE = [
+  ['READ 1 1', 'Read Output Priority (0=SBU, 1=SOL, 2=UTI, 3=SUB)'],
+  ['READ 2 1', 'Read Charger Priority (0=CSO, 1=SNU, 2=OSO)'],
+  ['READ 38 1', 'Read Max AC Charge Current (A)'],
+];
+const MODBUS_GROWATT_ADV_CAUTION = [
+  ['READ 35 2', 'Verify Bulk (35) & Float (36) Voltages (0.1 V)'],
+  ['READ 4 2', 'Verify Back-to-Grid (4) & Back-to-Batt (5) Voltages (0.1 V)'],
+];
+
+const VOLTRONIC_QUICK = [
+  ['QID', 'QID'], ['QVFW', 'QVFW'], ['QVFW3', 'QVFW3'], ['QMOD', 'QMOD'],
+  ['QPIGS', 'QPIGS'], ['QPIGS2', 'QPIGS2'], ['QPIWS', 'QPIWS'], ['QPIRI', 'QPIRI'], ['QPGS0', 'QPGS0'],
+];
+
+const DEYE_REG_MAP = {
+  59: { name: 'Run State', fmt: v => ({ 0: '0 (Standby)', 1: '1 (Self-Check)', 2: '2 (Normal)', 3: '3 (Alarm)', 4: '4 (Fault)' }[v] || String(v)) },
+  90: { name: 'DC-DC Temp', fmt: v => `${((v - 1000) / 10).toFixed(1)} °C` },
+  91: { name: 'IGBT Heatsink Temp', fmt: v => `${((v - 1000) / 10).toFixed(1)} °C` },
+  133: { name: 'GEN / Smart Load Mode', fmt: v => ({ 0: '0 (Generator)', 1: '1 (Smart Load)', 2: '2 (Micro-Inv)' }[v] || String(v)) },
+  142: { name: 'Work Mode', fmt: v => ({ 0: '0 (Selling First)', 1: '1 (Zero Export Load)', 2: '2 (Zero Export CT)' }[v] || String(v)) },
+  143: { name: 'Solar Export Enable', fmt: v => v ? '1 (Enabled)' : '0 (Disabled)' },
+  144: { name: 'Max Export Power', fmt: v => `${v} W` },
+  157: { name: 'AC Output Voltage', fmt: v => `${(v / 10).toFixed(1)} V` },
+  166: { name: 'Grid Voltage', fmt: v => `${(v / 10).toFixed(1)} V` },
+  169: { name: 'Grid Power (Signed)', fmt: v => `${v > 32767 ? v - 65536 : v} W` },
+  175: { name: 'Inverter Power (Signed)', fmt: v => `${v > 32767 ? v - 65536 : v} W` },
+  178: { name: 'Home Load Power', fmt: v => `${v > 32767 ? v - 65536 : v} W` },
+  179: { name: 'Grid Frequency', fmt: v => `${(v / 100).toFixed(2)} Hz` },
+  182: { name: 'Battery Temp', fmt: v => `${((v - 1000) / 10).toFixed(1)} °C` },
+  183: { name: 'Battery Voltage', fmt: v => `${(v / 100).toFixed(2)} V` },
+  184: { name: 'Battery SOC', fmt: v => `${v} %` },
+  186: { name: 'PV1 Power', fmt: v => `${v} W` },
+  187: { name: 'PV2 Power', fmt: v => `${v} W` },
+  190: { name: 'Battery Power (Signed)', fmt: v => `${v > 32767 ? v - 65536 : v} W` },
+  191: { name: 'Battery Current (Signed)', fmt: v => `${((v > 32767 ? v - 65536 : v) / 100).toFixed(2)} A` },
+  201: { name: 'Float Voltage', fmt: v => `${(v / 100).toFixed(2)} V` },
+  202: { name: 'Absorption / Bulk Voltage', fmt: v => `${(v / 100).toFixed(2)} V` },
+  210: { name: 'Max Charge Current', fmt: v => `${v} A` },
+  218: { name: 'Back-to-Grid / Low Batt V', fmt: v => `${(v / 100).toFixed(2)} V` },
+  230: { name: 'Max AC Grid Charge A', fmt: v => `${v} A` },
+  232: { name: 'Grid Charge Enable', fmt: v => v ? '1 (Enabled)' : '0 (Disabled)' },
+  243: { name: 'Energy Pattern', fmt: v => v === 0 ? '0 (Battery First)' : '1 (Load First)' },
+};
+
+const GROWATT_IN_REG_MAP = {
+  0: { name: 'Inverter Status', fmt: v => String(v) },
+  1: { name: 'PV1 Voltage', fmt: v => `${(v / 10).toFixed(1)} V` },
+  2: { name: 'PV2 Voltage', fmt: v => `${(v / 10).toFixed(1)} V` },
+  4: { name: 'PV1 Power (Lo)', fmt: v => `${(v / 10).toFixed(1)} W` },
+  6: { name: 'PV2 Power (Lo)', fmt: v => `${(v / 10).toFixed(1)} W` },
+  10: { name: 'Home Load Power (Lo)', fmt: v => `${(v / 10).toFixed(1)} W` },
+  12: { name: 'Apparent Load (Lo)', fmt: v => `${(v / 10).toFixed(1)} VA` },
+  17: { name: 'Battery Voltage', fmt: v => `${(v / 100).toFixed(2)} V` },
+  18: { name: 'Battery SOC', fmt: v => `${v} %` },
+  20: { name: 'Grid Voltage', fmt: v => `${(v / 10).toFixed(1)} V` },
+  21: { name: 'Grid Frequency', fmt: v => `${(v / 100).toFixed(2)} Hz` },
+  22: { name: 'AC Output Voltage', fmt: v => `${(v / 10).toFixed(1)} V` },
+  23: { name: 'AC Output Frequency', fmt: v => `${(v / 100).toFixed(2)} Hz` },
+  25: { name: 'Inverter Temp', fmt: v => `${((v > 32767 ? v - 65536 : v) / 10).toFixed(1)} °C` },
+  27: { name: 'Load Percent', fmt: v => `${(v / 10).toFixed(1)} %` },
+  36: { name: 'Grid Import Power (Lo)', fmt: v => `${(v / 10).toFixed(1)} W` },
+};
+
+const GROWATT_HOLD_REG_MAP = {
+  1: { name: 'Output Priority', fmt: v => ({ 0: '0 (SBU)', 1: '1 (SOL)', 2: '2 (UTI)', 3: '3 (SUB)' }[v] || String(v)) },
+  2: { name: 'Charger Priority', fmt: v => ({ 0: '0 (CSO)', 1: '1 (SNU)', 2: '2 (OSO)' }[v] || String(v)) },
+  4: { name: 'Back-to-Grid Voltage', fmt: v => `${(v / 10).toFixed(1)} V` },
+  5: { name: 'Back-to-Batt Voltage', fmt: v => `${(v / 10).toFixed(1)} V` },
+  34: { name: 'Max Total Charge Amps', fmt: v => `${v} A` },
+  35: { name: 'Bulk Voltage', fmt: v => `${(v / 10).toFixed(1)} V` },
+  36: { name: 'Float Voltage', fmt: v => `${(v / 10).toFixed(1)} V` },
+  38: { name: 'Max AC Charge Amps', fmt: v => `${v} A` },
+};
+
+const VOLTRONIC_CMD_SCHEMAS = {
+  QPIGS: [
+    ['Grid Voltage', 'V'], ['Grid Frequency', 'Hz'], ['AC Output Voltage', 'V'], ['AC Output Frequency', 'Hz'],
+    ['AC Apparent Power', 'VA'], ['AC Active Load', 'W'], ['Load Percent', '%'], ['DC Bus Voltage', 'V'],
+    ['Battery Voltage', 'V'], ['Battery Charge Current', 'A'], ['Battery SOC', '%'], ['Heatsink Temp', '°C'],
+    ['PV1 Current', 'A'], ['PV1 Voltage', 'V'], ['SCC Battery Voltage', 'V'], ['Battery Discharge Current', 'A'],
+    ['Device Status Bits', ''], ['Battery Offset (10mV)', ''], ['EEPROM Version', ''], ['PV1 Power', 'W'], ['Device Status 2', ''],
+  ],
+  QPIGS2: [['PV2 Current', 'A'], ['PV2 Voltage', 'V'], ['PV2 Power', 'W']],
+  QPIRI: [
+    ['Grid Rating Voltage', 'V'], ['Grid Rating Current', 'A'], ['AC Out Rating Voltage', 'V'], ['AC Out Rating Freq', 'Hz'],
+    ['AC Out Rating Current', 'A'], ['AC Out Apparent Rating', 'VA'], ['AC Out Active Rating', 'W'], ['Battery Rating Voltage', 'V'],
+    ['Back-to-Grid Voltage', 'V'], ['Battery Cut-Off Voltage', 'V'], ['Bulk Voltage', 'V'], ['Float Voltage', 'V'],
+    ['Battery Type', ''], ['Max AC Charge Current', 'A'], ['Max Total Charge Current', 'A'], ['Input Voltage Range', ''],
+    ['Output Source Priority', ''], ['Charger Source Priority', ''], ['Parallel Max Units', ''], ['Machine Type', ''],
+    ['Topology', ''], ['Output Mode', ''], ['Back-to-Discharge Voltage', 'V'], ['PV OK Condition', ''], ['PV Power Balance', ''],
+  ],
+  QPGS: [
+    ['Parallel Exists', ''], ['Serial Number', ''], ['Work Mode', ''], ['Fault Code', ''],
+    ['Grid Voltage', 'V'], ['Grid Frequency', 'Hz'], ['AC Output Voltage', 'V'], ['AC Output Frequency', 'Hz'],
+    ['AC Apparent Power', 'VA'], ['AC Active Load', 'W'], ['Load Percent', '%'], ['Battery Voltage', 'V'],
+    ['Battery Charge Current', 'A'], ['Battery SOC', '%'], ['PV1 Voltage', 'V'], ['Total Charge Current', 'A'],
+    ['Total Apparent Power', 'VA'], ['Total Active Power', 'W'], ['Total Load Percent', '%'], ['Inverter Status Bits', ''],
+    ['Output Mode', ''], ['Charger Priority', ''], ['Max Charge Current', 'A'], ['Max Range', ''], ['Max AC Charge Current', 'A'],
+    ['PV1 Current', 'A'], ['Battery Discharge Current', 'A'], ['PV2 Voltage', 'V'], ['PV2 Current', 'A'],
+  ],
+  QMOD: [['Operating Mode', '']],
+  QID: [['Serial Number', '']],
+  QSID: [['Extended Serial Number', '']],
+  QVFW: [['Main CPU Firmware', '']],
+  QVFW2: [['Secondary / SCC Firmware', '']],
+  QVFW3: [['Remote Panel Firmware', '']],
+  QMN: [['Inverter Model Name', '']],
+  QPI: [['Protocol ID', '']],
+  QFLAG: [['Feature Flags (E=On, D=Off)', '']],
+  QPIWS: [['Warning / Fault Bitfield', '']],
+};
+
+let _lastRawConsoleFamily = null;
+function getActiveDriverFamily() {
+  return (activeModelSpec && activeModelSpec.family)
+    || ($('setDriver') && $('setDriver').value)
+    || 'voltronic_pi30';
+}
+
+function updateRawConsoleForFamily() {
+  const family = getActiveDriverFamily();
+  if (family === _lastRawConsoleFamily) return;
+  _lastRawConsoleFamily = family;
+  const quickRow = $('rawQuickBtns');
+  const inp = $('rawPi30Input');
+  const isDeye = family === 'deye_modbus';
+  const isGrowatt = family === 'growatt_modbus';
+  if (quickRow) {
+    const btns = isDeye ? MODBUS_DEYE_QUICK : (isGrowatt ? MODBUS_GROWATT_QUICK : VOLTRONIC_QUICK);
+    quickRow.innerHTML = btns.map(([cmd, label]) =>
+      `<button class="btn btn-sm btn-secondary" onclick="sendQuickRawCmd('${cmd}')">${label}</button>`
+    ).join('');
+  }
+  if (inp) {
+    inp.placeholder = (isDeye || isGrowatt)
+      ? 'Select a Modbus preset above, or type a register read (e.g. READ 182 10 or READ_IN 0 37)...'
+      : 'Select a quick command above, or type a raw inverter command here (e.g. QVFW3, QFLAG, QMN)...';
+  }
+  _advCmdRendered = false;
+  if ($('advCmdRefPanel') && !$('advCmdRefPanel').classList.contains('hidden')) {
+    renderAdvancedCmdRefContent();
+  }
+}
+
+function renderAdvancedCmdRefContent() {
+  const family = getActiveDriverFamily();
+  const isDeye = family === 'deye_modbus';
+  const isGrowatt = family === 'growatt_modbus';
+  const readList = isDeye ? MODBUS_DEYE_ADV_READ : (isGrowatt ? MODBUS_GROWATT_ADV_READ : ADV_CMD_READ);
+  const writeList = isDeye ? MODBUS_DEYE_ADV_WRITE : (isGrowatt ? MODBUS_GROWATT_ADV_WRITE : ADV_CMD_WRITE);
+  const cautionList = isDeye ? MODBUS_DEYE_ADV_CAUTION : (isGrowatt ? MODBUS_GROWATT_ADV_CAUTION : ADV_CMD_CAUTION);
+  const render = (elId, list, cls) => {
+    const el = $(elId);
+    if (!el) return;
+    el.innerHTML = list.map(([c, desc]) => {
+      const fillCmd = (isDeye || isGrowatt) ? c : c.split(' ')[0];
+      return `<button type="button" class="cmd-ref-btn ${cls}" onclick="prefillRawCmd('${fillCmd}')"><code>${c}</code><small>${desc}</small></button>`;
+    }).join('');
+  };
+  render('advCmdReadGrid', readList, '');
+  render('advCmdWriteGrid', writeList, '');
+  render('advCmdCautionGrid', cautionList, 'cmd-caution');
+  _advCmdRendered = true;
+}
+
+function renderRawDecodedBoxes(cmd, response, ok) {
+  const grid = $('rawDecodedGrid');
+  if (!grid) return;
+  if (!ok || !response || /^NAK$/i.test(String(response).trim())) {
+    grid.classList.add('hidden');
+    grid.innerHTML = '';
+    return;
+  }
+  const respStr = String(response).trim();
+  const cmdUp = String(cmd || '').trim().toUpperCase();
+  const family = getActiveDriverFamily();
+  const cards = [];
+
+  // 1. Modbus RTU response: "Reg 182..191 (FC03): [5240, 88, ...]"
+  const modMatch = respStr.match(/^Reg\s+(\d+)\.\.(\d+)\s+\(FC0([34])\):\s*\[([^\]]*)\]/i);
+  if (modMatch) {
+    const startAddr = parseInt(modMatch[1], 10);
+    const fc = parseInt(modMatch[3], 10);
+    const vals = modMatch[4].split(',').map(s => parseInt(s.trim(), 10)).filter(n => Number.isFinite(n));
+    const regMap = family === 'growatt_modbus'
+      ? (fc === 4 ? GROWATT_IN_REG_MAP : GROWATT_HOLD_REG_MAP)
+      : DEYE_REG_MAP;
+
+    // Decode ASCII serial blocks automatically (Deye 3..7, Growatt 23..27)
+    if (vals.length === 5 && ((family === 'deye_modbus' && startAddr === 3) || (family === 'growatt_modbus' && startAddr === 23))) {
+      let sn = '';
+      vals.forEach(r => {
+        const hi = (r >> 8) & 0xFF, lo = r & 0xFF;
+        if (hi >= 32 && hi <= 126) sn += String.fromCharCode(hi);
+        if (lo >= 32 && lo <= 126) sn += String.fromCharCode(lo);
+      });
+      cards.push({ lbl: `Regs ${startAddr}..${startAddr + 4} · Serial Number`, val: sn.trim() || '--', sub: 'ASCII decoded', known: true });
+    }
+
+    vals.forEach((v, idx) => {
+      const addr = startAddr + idx;
+      const meta = regMap[addr];
+      const hex = `0x${(v & 0xFFFF).toString(16).toUpperCase().padStart(4, '0')}`;
+      const s16 = v > 32767 ? v - 65536 : v;
+      if (meta) {
+        cards.push({ lbl: `Reg ${addr} · ${meta.name}`, val: meta.fmt(v), sub: `raw: ${v} (${hex})`, known: true });
+      } else {
+        const subStr = s16 !== v ? `signed: ${s16} · ${hex}` : hex;
+        cards.push({ lbl: `Reg ${addr} (Unmapped)`, val: String(v), sub: subStr, known: false });
+      }
+    });
+  } else {
+    // 2. Voltronic / Axpert ASCII response (strip leading '(' or PI18 '^Dxxx')
+    let clean = respStr.replace(/^\(/, '').replace(/^\^D\d{3}/, '').trim();
+    const tokens = clean.includes(',')
+      ? clean.split(',').map(t => t.trim()).filter(t => t.length > 0)
+      : clean.split(/\s+/).filter(t => t.length > 0);
+
+    const schemaKey = cmdUp.startsWith('QPGS') ? 'QPGS' : cmdUp;
+    const schema = VOLTRONIC_CMD_SCHEMAS[schemaKey] || null;
+
+    if (tokens.length > 0) {
+      tokens.forEach((tok, idx) => {
+        if (schema && schema[idx]) {
+          const [name, unit] = schema[idx];
+          const displayVal = unit ? `${tok} ${unit}` : tok;
+          cards.push({ lbl: `#${idx + 1} · ${name}`, val: displayVal, sub: '', known: true });
+        } else {
+          cards.push({ lbl: `Field #${idx + 1}`, val: tok, sub: schema ? 'extra field' : 'unmapped', known: false });
+        }
+      });
+    }
+  }
+
+  if (!cards.length) {
+    grid.classList.add('hidden');
+    grid.innerHTML = '';
+    return;
+  }
+  const knownCount = cards.filter(c => c.known).length;
+  const hdrText = knownCount > 0
+    ? `Decoded Fields (${knownCount}/${cards.length} annotated)`
+    : `Split Response Fields (${cards.length} values — unmapped command)`;
+  grid.innerHTML = `<div class="raw-decoded-hdr">${hdrText}</div>` + cards.map(c => `
+    <div class="raw-field-box ${c.known ? '' : 'raw-field-unknown'}">
+      <span class="raw-field-lbl">${c.lbl}</span>
+      <span class="raw-field-val">${c.val}</span>
+      ${c.sub ? `<span class="raw-field-sub">${c.sub}</span>` : ''}
+    </div>
+  `).join('');
+  grid.classList.remove('hidden');
+}
+
 let _advCmdRendered = false;
 function toggleAdvancedCmdRef() {
   const panel = $('advCmdRefPanel');
@@ -2851,15 +3230,7 @@ function toggleAdvancedCmdRef() {
   panel.classList.toggle('hidden', !willShow);
   if (btn) btn.textContent = willShow ? 'Advanced Command Reference ▴' : 'Advanced Command Reference ▾';
   if (willShow && !_advCmdRendered) {
-    _advCmdRendered = true;
-    const render = (elId, list, cls) => {
-      $(elId).innerHTML = list.map(([c, desc]) =>
-        `<button type="button" class="cmd-ref-btn ${cls}" onclick="prefillRawCmd('${c.split(' ')[0]}')"><code>${c}</code><small>${desc}</small></button>`
-      ).join('');
-    };
-    render('advCmdReadGrid', ADV_CMD_READ, '');
-    render('advCmdWriteGrid', ADV_CMD_WRITE, '');
-    render('advCmdCautionGrid', ADV_CMD_CAUTION, 'cmd-caution');
+    renderAdvancedCmdRefContent();
   }
 }
 
@@ -2870,6 +3241,7 @@ async function sendRawPi30(explicitCmd = null) {
   const out = $('rawPi30Output');
   out.classList.remove('hidden');
   out.textContent = `Sending '${cmd}' to Inverter ${selectedInverterId}...`;
+  if ($('rawDecodedGrid')) { $('rawDecodedGrid').classList.add('hidden'); $('rawDecodedGrid').innerHTML = ''; }
   try {
     const res = await api('/api/inverter/raw-command', {
       method: 'POST',
@@ -2877,6 +3249,7 @@ async function sendRawPi30(explicitCmd = null) {
       body: JSON.stringify({ command: cmd, inverter_id: selectedInverterId || 1 }),
     });
     out.textContent = `[Inv ${res.inverter_id}] ${res.command} -> (${res.ok ? 'OK' : 'ERROR'})\n${res.response}`;
+    renderRawDecodedBoxes(res.command, res.response, !!res.ok);
   } catch (e) {
     out.textContent = `✗ ${e.message}`;
   }
@@ -3044,6 +3417,9 @@ async function loadSettings() {
     tempUnit = String(sys.temp_unit || localStorage.getItem('openicm_temp_unit') || 'C').toUpperCase() === 'F' ? 'F' : 'C';
     localStorage.setItem('openicm_temp_unit', tempUnit);
     if ($('setTempUnit')) $('setTempUnit').value = tempUnit;
+    energyUnit = String(sys.energy_unit || localStorage.getItem('openicm_energy_unit') || 'kwh').toLowerCase() === 'ah' ? 'ah' : 'kwh';
+    localStorage.setItem('openicm_energy_unit', energyUnit);
+    syncEnergyUnitLabels();
     if ($('setTrendRetention')) $('setTrendRetention').value = String(sys.trend_retention_days || 0);
     if ($('uiReducedMotion')) $('uiReducedMotion').checked = localStorage.getItem('openicm_reduced_motion') === '1';
     if ($('uiForceScrollDock')) $('uiForceScrollDock').checked = localStorage.getItem('openicm_force_scroll') === '1';
@@ -3138,6 +3514,8 @@ async function loadTailscaleStatus() {
   if (!pill || !txt) return;
   try {
     const st = await api('/api/system/tailscale/status');
+    const stepInstall = $('tsStepInstall');
+    if (stepInstall) stepInstall.classList.toggle('hidden', !!st.installed);
     if (st.connected && _tsPollTimer) {
       clearInterval(_tsPollTimer);
       _tsPollTimer = null;
@@ -3474,9 +3852,10 @@ function renderFleetRows() {
         </div>
         <div class="fleet-sub-field">
           <span class="fleet-sub-lbl">Transport</span>
-          <select class="touch-input" onchange="fleetConfig[${idx}].transport = this.value">
+          <select class="touch-input" onchange="fleetConfig[${idx}].transport = this.value; if (this.value === 'parallel_bus') fleetConfig[${idx}].port = 'parallel_bus'; renderFleetRows();">
             <option value="serial" ${inv.transport === 'serial' ? 'selected' : ''}>Serial</option>
             <option value="hidraw" ${inv.transport === 'hidraw' ? 'selected' : ''}>HID</option>
+            <option value="parallel_bus" ${inv.transport === 'parallel_bus' ? 'selected' : ''}>Parallel Bus (No USB)</option>
           </select>
         </div>
       </div>
@@ -3638,10 +4017,45 @@ function renderBleStatus(ble) {
   const resetBadge = $('bleResetsBadge');
   if (resetBadge) {
     if (ble && ble.ble_pack_count > 0) {
-      resetBadge.textContent = `BT resets today: ${Number(ble.resets_today || 0)}`;
-      resetBadge.classList.remove('hidden');
+      const resets = Number(ble.resets_today || 0);
+      const nextSec = ble.next_reset_in_sec != null ? Number(ble.next_reset_in_sec) : null;
+      resetBadge.classList.remove('hidden', 'pill-bt-warn', 'pill-bt-countdown');
+      if (nextSec != null && nextSec > 0) {
+        const m = Math.floor(nextSec / 60);
+        const s = nextSec % 60;
+        resetBadge.textContent = `BT reset in ${m}m ${String(s).padStart(2, '0')}s (${resets} today)`;
+        resetBadge.classList.add(resets >= 5 ? 'pill-bt-warn' : 'pill-bt-countdown');
+        resetBadge.title = 'All BLE packs offline — automatic Bluetooth recovery countdown active';
+      } else if (resets >= 5) {
+        resetBadge.textContent = `BT resets today: ${resets} — Try USB BT dongle or RS485`;
+        resetBadge.classList.add('pill-bt-warn');
+        resetBadge.title = 'Frequent built-in Pi Bluetooth lockups detected. Plugging in a USB Bluetooth 5.0 dongle (selectable below) or switching to wired RS485 eliminates this.';
+      } else {
+        resetBadge.textContent = `BT resets today: ${resets}`;
+        resetBadge.title = 'Automatic Raspberry Pi Bluetooth service recoveries today';
+      }
     } else {
       resetBadge.classList.add('hidden');
+    }
+  }
+  // Multi-Adapter Bluetooth Selector (hidden when <= 1 adapter exists)
+  const adWrap = $('bleAdapterWrap');
+  const adSel = $('bmsBleAdapter');
+  if (adWrap && adSel && ble) {
+    const adapters = Array.isArray(ble.adapters) ? ble.adapters : [];
+    if (adapters.length > 1) {
+      adWrap.classList.remove('hidden');
+      const sig = adapters.map(a => `${a.id}:${a.label}`).join('|');
+      if (adSel.dataset.sig !== sig) {
+        adSel.dataset.sig = sig;
+        adSel.innerHTML = '<option value="">System Default (Auto)</option>' +
+          adapters.map(a => `<option value="${a.id}">${a.label}</option>`).join('');
+      }
+      if (document.activeElement !== adSel) {
+        adSel.value = ble.selected_adapter || '';
+      }
+    } else {
+      adWrap.classList.add('hidden');
     }
   }
   if (!bar) return;
@@ -3984,6 +4398,7 @@ async function saveBmsSettings() {
       body: JSON.stringify({
         bms: {
           use_as_primary_soc: $('bmsPrimarySoc').checked,
+          ble_adapter: $('bmsBleAdapter') ? $('bmsBleAdapter').value : '',
           packs,
         },
       }),
@@ -4074,6 +4489,7 @@ function updateSelectedModelBanner() {
   if ($('setDriver')) $('setDriver').value = spec.family || spec.driver || 'voltronic_pi30';
   if ($('setModelId')) $('setModelId').value = activeModelId;
   if ($('selectedModelLabel')) $('selectedModelLabel').textContent = spec.label;
+  updateRawConsoleForFamily();
   if ($('selectedModelMeta')) {
     const f = spec.features || {};
     const caps = [
@@ -4483,6 +4899,26 @@ async function bootAuthenticatedApp() {
           pvMetaEl.classList.remove('meta-fade-out');
         }, 560);
       }
+      const gridMetaEl = $('kpiGridMeta');
+      if (gridMetaEl && _gridMetaStates.length > 1) {
+        gridMetaEl.classList.add('meta-fade-out');
+        clearTimeout(_gridMetaFadeTimer);
+        _gridMetaFadeTimer = setTimeout(() => {
+          _gridMetaIdx = (_gridMetaIdx + 1) % _gridMetaStates.length;
+          gridMetaEl.textContent = _gridMetaStates[_gridMetaIdx] || _gridMetaStates[0];
+          gridMetaEl.classList.remove('meta-fade-out');
+        }, 560);
+      }
+      const loadMetaEl = $('kpiLoadMeta');
+      if (loadMetaEl && _loadMetaStates.length > 1) {
+        loadMetaEl.classList.add('meta-fade-out');
+        clearTimeout(_loadMetaFadeTimer);
+        _loadMetaFadeTimer = setTimeout(() => {
+          _loadMetaIdx = (_loadMetaIdx + 1) % _loadMetaStates.length;
+          loadMetaEl.textContent = _loadMetaStates[_loadMetaIdx] || _loadMetaStates[0];
+          loadMetaEl.classList.remove('meta-fade-out');
+        }, 560);
+      }
     }, 3600);
   }
 }
@@ -4738,6 +5174,25 @@ function onTempUnitChange(unit) {
   if (latestBms && activeTab === 'bms') renderBmsPanel(latestBms);
   if (lastHistoryData) renderTemperatureHistoryChart(lastHistoryData);
   showToast(`Temperature unit set to ${tempUnitLabel()}`);
+}
+
+function onEnergyUnitChange(unit) {
+  energyUnit = String(unit || 'kwh').toLowerCase() === 'ah' ? 'ah' : 'kwh';
+  localStorage.setItem('openicm_energy_unit', energyUnit);
+  syncEnergyUnitLabels();
+  api('/api/settings', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ system: { energy_unit: energyUnit } }),
+  }).catch(() => {});
+  if (latestStatusData) renderStatus(latestStatusData);
+  if (currentHistoryItems && currentHistoryItems.length) {
+    loadHistory(currentHistoryPeriod, currentHistoryDays, currentHistoryRange.start || null, currentHistoryRange.end || null, true);
+  }
+  if (cachedDayDetail && $('dayPicker') && $('dayPicker').value) {
+    loadDayDetail($('dayPicker').value);
+  }
+  showToast(`Energy unit set to ${isAhMode() ? 'Amp-Hours (Ah)' : 'Kilowatt-Hours (kWh)'}`);
 }
 
 let _deferredPwaPrompt = null;

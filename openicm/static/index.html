@@ -720,9 +720,9 @@
               <div class="field">
                 <label>Provider</label>
                 <select id="tariffProvider" class="touch-input" onchange="toggleTariffProviderFields()">
+                  <option value="none">None (Do Not Fetch Online Rates)</option>
                   <option value="octopus">Octopus Energy (UK)</option>
                   <option value="generic_json">Open Generic JSON API (Worldwide)</option>
-                  <option value="none">Disabled (Static 48-Slot Only)</option>
                 </select>
               </div>
 
@@ -1283,7 +1283,7 @@
             </div>
             <button class="btn btn-sm btn-secondary" id="advCmdToggleBtn" onclick="toggleAdvancedCmdRef()">Advanced Command Reference ▾</button>
           </div>
-          <div class="btn-row">
+          <div class="btn-row" id="rawQuickBtns">
             <button class="btn btn-sm btn-secondary" onclick="sendQuickRawCmd('QID')">QID</button>
             <button class="btn btn-sm btn-secondary" onclick="sendQuickRawCmd('QVFW')">QVFW</button>
             <button class="btn btn-sm btn-secondary" onclick="sendQuickRawCmd('QVFW3')">QVFW3</button>
@@ -1299,6 +1299,7 @@
             <button id="sendRawCmdBtn" class="btn btn-primary" onclick="sendRawPi30()" disabled>Send to Selected Inv</button>
           </div>
           <pre id="rawPi30Output" class="status-msg hidden" style="white-space:pre-wrap;font-size:0.82rem;"></pre>
+          <div id="rawDecodedGrid" class="raw-decoded-grid hidden mt-sm"></div>
 
           <!-- Expandable Advanced Command Reference -->
           <div id="advCmdRefPanel" class="hidden mt">
@@ -1345,7 +1346,7 @@
           <!-- ICM Importer -->
           <div class="card">
             <h2>Import Legacy ICM / ICC Data</h2>
-            <p class="muted">Migrate your existing <code>ICMSolar.db</code> (ICM) or <code>Solar.db</code> (original Manie's ICC) history and <code>GridTimes.ini</code> / <code>ACChargeSettings.ini</code> schedules directly into OpenICM.</p>
+            <p class="muted">Migrate your existing <code>ICMSolar.db</code> (ICM) or <code>Solar.db</code> (ICC) history and <code>GridTimes.ini</code> / <code>ACChargeSettings.ini</code> schedules directly into OpenICM.</p>
             <div class="form-grid mt">
               <div class="field">
                 <label>ICMSolar.db / Solar.db File</label>
@@ -1378,8 +1379,8 @@
                 <input type="text" id="piIcmDir" class="touch-input" placeholder="/home/pi/ICM" />
               </div>
               <div class="btn-row">
-                <button class="btn btn-sbu" onclick="migrateFromIcmOnPi()">🔄 Migrate Pi Startup: ICM → OpenICM</button>
-                <button class="btn btn-danger" onclick="emergencyRevertToIcm()">🚨 Emergency Revert to Legacy ICM</button>
+                <button class="btn btn-sbu" onclick="migrateFromIcmOnPi()">🔄 Migrate Pi Startup: ICC / ICM → OpenICM</button>
+                <button class="btn btn-danger" onclick="emergencyRevertToIcm()">🚨 Emergency Revert to Legacy ICC / ICM</button>
               </div>
               <pre id="piMigOutput" class="status-msg hidden" style="white-space:pre-wrap;font-size:0.8rem;"></pre>
             </div>
@@ -1424,6 +1425,13 @@
                   <select id="setTempUnit" class="touch-input" onchange="onTempUnitChange(this.value)">
                     <option value="C">Celsius (°C)</option>
                     <option value="F">Fahrenheit (°F)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="setEnergyUnit">Energy Unit</label>
+                  <select id="setEnergyUnit" class="touch-input" onchange="onEnergyUnitChange(this.value)">
+                    <option value="kwh">Kilowatt-Hours (kWh)</option>
+                    <option value="ah">Amp-Hours (Ah)</option>
                   </select>
                 </div>
               </div>
@@ -1505,6 +1513,14 @@
               <button type="button" class="btn btn-sm btn-grid" id="btnScanBle" onclick="scanBleBmsDevices()">📡 Scan Bluetooth BMSs</button>
               <button type="button" class="btn btn-sm btn-danger hidden" id="btnStopScanBle" onclick="stopBleBmsScan()">⏹ Stop Scan</button>
               <button type="button" class="btn btn-sm btn-primary" onclick="addBmsPackRow()">+ Add Battery</button>
+            </div>
+          </div>
+          <div id="bleAdapterWrap" class="field-row hidden mt-sm">
+            <div class="field">
+              <label for="bmsBleAdapter">Bluetooth Adapter <span class="muted">(Multiple Bluetooth radios detected — switch to a USB dongle to avoid built-in Pi radio lockups)</span></label>
+              <select id="bmsBleAdapter" class="touch-input">
+                <option value="">System Default (Auto)</option>
+              </select>
             </div>
           </div>
           <div id="bleScanResults" class="ble-scan-results hidden"></div>
@@ -1589,11 +1605,12 @@
             </div>
             <span class="pill" id="tsStatusPill">Checking...</span>
           </div>
-          <div class="ts-steps">
-            <div><strong>1.</strong> Create a free Tailscale account (<a href="https://login.tailscale.com/start" target="_blank" rel="noopener noreferrer">login.tailscale.com/start</a>).</div>
-            <div><strong>2.</strong> Click <strong>Connect to Tailscale</strong> below and approve the link on any phone or PC.</div>
-            <div><strong>3.</strong> Install the free Tailscale app on your <a href="https://tailscale.com/download" target="_blank" rel="noopener noreferrer">Phone / Tablet / PC</a> and sign in with the same account.</div>
-          </div>
+          <ol class="ts-steps">
+            <li>Create a free Tailscale account (<a href="https://login.tailscale.com/start" target="_blank" rel="noopener noreferrer">login.tailscale.com/start</a>).</li>
+            <li id="tsStepInstall">Install Tailscale on your Raspberry Pi using the button below.</li>
+            <li>Click <strong>Connect to Tailscale</strong> below and approve the link on any phone or PC.</li>
+            <li>Install the free Tailscale app on your <a href="https://tailscale.com/download" target="_blank" rel="noopener noreferrer">Phone, Tablet, or PC</a> and sign in with the same account.</li>
+          </ol>
           <div id="tsStatusText" class="status-msg mt-sm">Checking Tailscale status on this device...</div>
           <div id="tsRemoteUrlBox" class="ts-remote-box hidden mt-sm">
             <div>
@@ -1753,7 +1770,7 @@
                   <li><strong>Long-Term &amp; 24-Hour Views:</strong> Switch cleanly in ascending order between <strong>Week</strong> (7d), <strong>Month</strong> (30d), <strong>Quarter</strong> (90d daily bars), <strong>Year</strong> (12m), and <strong>All Time</strong>, with a live <em>Off-Grid %</em> summary, chart styles (Bar, Stacked, Line, Area), and stacked <code>kWh</code> / <code>(Ah)</code> totals.</li>
                   <li><strong>Custom Calendar &amp; 12-Metric 24-Hour Breakdown:</strong> Tap the date button to open the custom calendar (quick year pills, no future dates), step days with <code>◀</code> / <code>▶</code>, zoom down to 1 hour, and use the <strong>Metrics</strong> checklist to plot any combination of Solar, Battery, Grid, and Load power alongside Battery SOC %, Battery V/A, Grid V/A, Solar V/A, and Inverter Temp on a dual Y-axis.</li>
                   <li><strong>System Temperatures Chart (°C / °F):</strong> Toggle Inverter (averaged or per-inverter), Raspberry Pi CPU, and Battery temperatures independently, with symmetrical <strong>1d–30d Scale</strong> and <strong>Scan Window</strong> sliders. Switch between Celsius and Fahrenheit anytime in Settings.</li>
-                  <li><strong>Legacy ICM &amp; ICC Migration:</strong> Upload <code>ICMSolar.db</code> (ICM) or <code>Solar.db</code> (Manie's original ICC) and <code>GridTimes.ini</code> / <code>ACChargeSettings.ini</code> to migrate years of history and expand 24h slots into 48 half-hour slots.</li>
+                  <li><strong>Legacy ICM &amp; ICC Migration:</strong> Upload <code>ICMSolar.db</code> (ICM) or <code>Solar.db</code> (ICC) and <code>GridTimes.ini</code> / <code>ACChargeSettings.ini</code> to migrate years of history and expand 24h slots into 48 half-hour slots.</li>
                 </ul>
               </div>
             </details>
