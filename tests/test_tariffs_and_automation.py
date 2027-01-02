@@ -52,11 +52,13 @@ def test_automation_dynamic_tariff_and_fallback(tmp_path):
             }
         }
     )
+    today_d = datetime.now(timezone.utc).date()
+    ds = today_d.isoformat()
     db.save_tariff_rates(
         [
-            {"valid_from": "2026-12-25T16:00:00Z", "valid_to": "2026-12-25T16:30:00Z", "unit_rate_pence": 7.5},
-            {"valid_from": "2026-12-25T16:30:00Z", "valid_to": "2026-12-25T17:00:00Z", "unit_rate_pence": -3.0},
-            {"valid_from": "2026-12-25T17:00:00Z", "valid_to": "2026-12-25T17:30:00Z", "unit_rate_pence": 32.0},
+            {"valid_from": f"{ds}T16:00:00Z", "valid_to": f"{ds}T16:30:00Z", "unit_rate_pence": 7.5},
+            {"valid_from": f"{ds}T16:30:00Z", "valid_to": f"{ds}T17:00:00Z", "unit_rate_pence": -3.0},
+            {"valid_from": f"{ds}T17:00:00Z", "valid_to": f"{ds}T17:30:00Z", "unit_rate_pence": 32.0},
         ],
         provider="octopus",
         tariff_code="AGILE",
@@ -67,25 +69,41 @@ def test_automation_dynamic_tariff_and_fallback(tmp_path):
     tel = sim.poll()
 
     # Cheap slot -> GRID + UTILITY_AND_SOLAR + 60A
-    d_cheap = eng.evaluate(tel, now_local=datetime(2026, 12, 25, 16, 10), now_utc=datetime(2026, 12, 25, 16, 10, tzinfo=timezone.utc))
+    d_cheap = eng.evaluate(
+        tel,
+        now_local=datetime(today_d.year, today_d.month, today_d.day, 16, 10),
+        now_utc=datetime(today_d.year, today_d.month, today_d.day, 16, 10, tzinfo=timezone.utc),
+    )
     assert d_cheap.output_mode == "GRID"
     assert d_cheap.charger_mode == "UTILITY_AND_SOLAR"
     assert d_cheap.ac_charge_amps == 60
     assert d_cheap.source == "tariff_cheap"
 
     # Plunge/negative slot -> GRID + UTILITY_AND_SOLAR + 80A
-    d_plunge = eng.evaluate(tel, now_local=datetime(2026, 12, 25, 16, 40), now_utc=datetime(2026, 12, 25, 16, 40, tzinfo=timezone.utc))
+    d_plunge = eng.evaluate(
+        tel,
+        now_local=datetime(today_d.year, today_d.month, today_d.day, 16, 40),
+        now_utc=datetime(today_d.year, today_d.month, today_d.day, 16, 40, tzinfo=timezone.utc),
+    )
     assert d_plunge.output_mode == "GRID"
     assert d_plunge.ac_charge_amps == 80
     assert d_plunge.source == "tariff_plunge"
 
     # Expensive slot -> SBU + SOLAR_ONLY
-    d_exp = eng.evaluate(tel, now_local=datetime(2026, 12, 25, 17, 10), now_utc=datetime(2026, 12, 25, 17, 10, tzinfo=timezone.utc))
+    d_exp = eng.evaluate(
+        tel,
+        now_local=datetime(today_d.year, today_d.month, today_d.day, 17, 10),
+        now_utc=datetime(today_d.year, today_d.month, today_d.day, 17, 10, tzinfo=timezone.utc),
+    )
     assert d_exp.output_mode == "SBU"
     assert d_exp.charger_mode == "SOLAR_ONLY"
     assert d_exp.source == "tariff_expensive"
 
     # Missing tariff slot -> falls back to 48-slot static schedule
-    d_fb = eng.evaluate(tel, now_local=datetime(2026, 12, 25, 2, 15), now_utc=datetime(2026, 12, 25, 2, 15, tzinfo=timezone.utc))
+    d_fb = eng.evaluate(
+        tel,
+        now_local=datetime(today_d.year, today_d.month, today_d.day, 2, 15),
+        now_utc=datetime(today_d.year, today_d.month, today_d.day, 2, 15, tzinfo=timezone.utc),
+    )
     assert d_fb.source == "schedule"
     assert d_fb.output_mode == "GRID"  # default 00:00-06:00 is Grid

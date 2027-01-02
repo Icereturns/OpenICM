@@ -490,14 +490,14 @@
           </div>
 
           <div class="soc-method-grid">
-            <!-- 1. RED: Voltage -->
+            <!-- 1. RED: Inverter-Reported SOC (Voltage or Inverter-Linked BMS) -->
             <label class="soc-option soc-option-red" id="socOptVoltage" onclick="selectSocMethod('voltage')">
               <div class="soc-opt-head">
                 <input type="radio" name="socModeRadio" id="socRadioVoltage" value="voltage" />
-                <span class="soc-badge soc-badge-red">Low Accuracy</span>
+                <span class="soc-badge soc-badge-red">Least Preferred</span>
               </div>
-              <h3>Battery Percentage Calculated by Voltage <span class="soc-warn-paren">(This is wildly inaccurate)</span></h3>
-              <p class="muted">Estimates battery % from terminal voltage alone. Voltage sags under heavy load and spikes during charging, and LiFePO4 batteries have a very flat voltage curve.</p>
+              <h3>Inverter-Reported SOC (Voltage or Inverter-Linked BMS)</h3>
+              <p class="muted">Reads SOC directly from the inverter. Without an RS485/CAN cable between the battery and inverter, voltage-only estimates are inaccurate — and even with an inverter-linked BMS, individual cell voltages are not available. However, if your battery BMS is wired straight into the inverter, this is the option to choose.</p>
             </label>
 
             <!-- 2. AMBER: Capacity Used (Coulomb Counter + Auto/Hybrid) -->
@@ -507,7 +507,7 @@
                 <span class="soc-badge soc-badge-amber">Medium Accuracy</span>
               </div>
               <h3>Battery Calculated by Capacity Used</h3>
-              <p class="muted">Tracks Amp-Hours (Ah) drawn out of the battery and Amp-Hours put back in from grid or solar.</p>
+              <p class="muted" id="socCoulombDesc">Tracks Energy (kWh) drawn out of the battery and put back in from grid or solar.</p>
               <div class="soc-coulomb-fields" onclick="event.stopPropagation()">
                 <div class="field">
                   <label for="socCoulombChemistry">Battery Chemistry</label>
@@ -518,8 +518,8 @@
                   </select>
                 </div>
                 <div class="field" style="margin-top:6px;">
-                  <label for="socCoulombAh">Battery Bank Capacity (Ah) <span class="muted">(Day-1 guide — Auto/Hybrid replaces this once learned)</span></label>
-                  <input type="number" id="socCoulombAh" class="touch-input" min="0" max="10000" step="10" placeholder="e.g. 200, 400, 725 (0 = Auto)" />
+                  <label for="socCoulombAh" id="socCoulombCapLabel">Battery Bank Capacity (kWh) <span class="muted">(Day-1 guide — Auto/Hybrid replaces this once learned)</span></label>
+                  <input type="number" id="socCoulombAh" class="touch-input" min="0" max="10000" step="0.5" placeholder="e.g. 10, 20, 37 (0 = Auto)" />
                 </div>
                 <div class="learned-cap-box">
                   <span>Learned Capacity</span>
@@ -527,7 +527,7 @@
                 </div>
                 <label class="toggle-row" style="margin-top:6px;">
                   <input type="checkbox" id="socCoulombHybrid" checked />
-                  <span>Auto / Hybrid Learning — learns real usable Ah between Back-to-Battery &amp; Back-to-Grid</span>
+                  <span id="socCoulombHybridLabel">Auto / Hybrid Learning — learns real usable capacity between Back-to-Battery &amp; Back-to-Grid</span>
                 </label>
                 <div class="coulomb-stats-lines" id="socCoulombLiveStats">
                   <div><strong>Tracked:</strong> <span id="socStatTracked">-- / -- Ah</span></div>
@@ -641,6 +641,17 @@
               <div class="muted">Tap any 30-min slot to cycle: <span class="tag tag-sbu">SBU</span> → <span class="tag tag-grid-chg">Grid+Chg</span> → <span class="tag tag-grid">Grid Only</span></div>
             </div>
             <div class="btn-row">
+              <select id="schedGridAmps" class="touch-input" style="max-width:210px;" onchange="applyScheduleGridAmps(this.value)" title="AC Charge Current for Grid+Chg slots">
+                <option value="0">Grid+Chg Amps: Keep Inverter Default</option>
+                <option value="10">Grid+Chg Amps: 10 A</option>
+                <option value="20">Grid+Chg Amps: 20 A</option>
+                <option value="30">Grid+Chg Amps: 30 A</option>
+                <option value="40">Grid+Chg Amps: 40 A</option>
+                <option value="50">Grid+Chg Amps: 50 A</option>
+                <option value="60">Grid+Chg Amps: 60 A</option>
+                <option value="80">Grid+Chg Amps: 80 A</option>
+                <option value="100">Grid+Chg Amps: 100 A</option>
+              </select>
               <button class="btn btn-sm btn-secondary" onclick="presetSchedule('sbu')">All SBU</button>
               <button class="btn btn-sm btn-secondary" onclick="presetSchedule('offpeak')">00:00–06:00 Grid+Chg</button>
               <button class="btn btn-sm btn-primary" onclick="saveSchedule()">💾 Save 48 Slots</button>
@@ -1003,8 +1014,8 @@
               <div class="muted" id="invFleetSummary">Select an inverter below to inspect full electrical, MPPT, thermal, and parallel status</div>
             </div>
             <div class="btn-row">
-              <button class="btn btn-sm btn-secondary" onclick="triggerUsbReset(selectedInverterId)">↻ Reset Selected USB</button>
-              <button class="btn btn-sm btn-secondary" onclick="triggerUsbReset(null)">↻ Re-Scan &amp; Bind All USB</button>
+              <button class="btn btn-sm btn-secondary" id="btnResetSelectedUsb" onclick="triggerUsbReset(selectedInverterId)">↻ Reset Inverter 1 USB</button>
+              <button class="btn btn-sm btn-secondary" onclick="triggerUsbReset(null)">↻ Reset All USBs</button>
             </div>
           </div>
           <div id="invSelectorBar" class="inv-selector-bar"></div>
@@ -1037,7 +1048,7 @@
             </div>
             <div class="btn-row">
               <button class="btn btn-sm btn-secondary" onclick="resyncInverterParams()">↻ Resync Now</button>
-              <select id="ctrlTargetScope" class="touch-input">
+              <select id="ctrlTargetScope" class="touch-input" onchange="updateDynamicInverterButtons()">
                 <option value="all">Apply to All Inverters</option>
                 <option value="main">Apply to Main / Parallel Bank Only</option>
                 <option value="charger_only">Apply to Charger-Only Units Only</option>
@@ -1046,6 +1057,25 @@
             </div>
           </div>
           <div class="form-grid three-col">
+            <div class="field">
+              <label>Output Source Priority (POP)</label>
+              <select id="ctrlOutputPrio" class="touch-input" disabled>
+                <option value="">Syncing...</option>
+                <option value="GRID">Utility / Grid First (POP00)</option>
+                <option value="SOLAR">Solar First / SUB (POP01)</option>
+                <option value="SBU">SBU — Solar-Battery-Utility (POP02)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>Charger Source Priority (PCP)</label>
+              <select id="ctrlChargerPrio" class="touch-input" disabled>
+                <option value="">Syncing...</option>
+                <option value="UTILITY_FIRST">Utility First (PCP00)</option>
+                <option value="SOLAR_FIRST">Solar First (PCP01)</option>
+                <option value="UTILITY_AND_SOLAR">Solar + Utility (PCP02)</option>
+                <option value="SOLAR_ONLY">Solar Only — No AC Charge (PCP03)</option>
+              </select>
+            </div>
             <div class="field">
               <label>Max AC Charge Amps (Fixed Inverter Steps)</label>
               <select id="ctrlAcAmps" class="touch-input" disabled><option value="">Syncing...</option></select>
@@ -1268,7 +1298,7 @@
             </div>
 
             <div class="btn-row mt">
-              <button type="button" class="btn btn-primary" onclick="applyModelFeatures()">Apply Selected Model Features (2-Step Confirm)</button>
+              <button type="button" id="applyModelFeatBtn" class="btn btn-primary" onclick="applyModelFeatures()">Apply Selected Model Features (2-Step Confirm)</button>
             </div>
             <div id="modelFeatStatus" class="status-msg hidden"></div>
           </div>
@@ -1278,10 +1308,16 @@
         <div class="card">
           <div class="card-header">
             <div>
-              <h2>Raw Inverter Command Console (Diagnostics &amp; Model Testing)</h2>
-              <div class="muted">Send a command directly to the selected inverter (checksum is calculated automatically) and inspect the raw response</div>
+              <div class="title-with-pill">
+                <h2 style="margin:0;">Raw Inverter Command Console (Diagnostics &amp; Model Testing)</h2>
+                <span class="pill" id="rawTargetPill">Target: Inverter 1</span>
+              </div>
+              <div class="muted">Send a command directly to the selected inverter (checksum is calculated automatically) and inspect the raw &amp; decoded response. Press ↑ / ↓ for command history.</div>
             </div>
-            <button class="btn btn-sm btn-secondary" id="advCmdToggleBtn" onclick="toggleAdvancedCmdRef()">Advanced Command Reference ▾</button>
+            <div class="btn-row">
+              <button class="btn btn-sm btn-secondary hidden" id="btnBattCalWizard" onclick="openBattCalWizard()">🎯 Battery Calibration Wizard</button>
+              <button class="btn btn-sm btn-secondary" id="advCmdToggleBtn" onclick="toggleAdvancedCmdRef()">Advanced Command Reference ▾</button>
+            </div>
           </div>
           <div class="btn-row" id="rawQuickBtns">
             <button class="btn btn-sm btn-secondary" onclick="sendQuickRawCmd('QID')">QID</button>
@@ -1295,8 +1331,8 @@
             <button class="btn btn-sm btn-secondary" onclick="sendQuickRawCmd('QPGS0')">QPGS0</button>
           </div>
           <div class="field-row mt">
-            <input type="text" id="rawPi30Input" class="touch-input" oninput="onRawCmdInput()" placeholder="Select a quick command above, or type a raw inverter command here (e.g. QVFW3, QFLAG, QMN)..." />
-            <button id="sendRawCmdBtn" class="btn btn-primary" onclick="sendRawPi30()" disabled>Send to Selected Inv</button>
+            <input type="text" id="rawPi30Input" class="touch-input" oninput="onRawCmdInput()" onkeydown="onRawCmdKeyDown(event)" placeholder="Select a quick command above, or type a raw inverter command here (e.g. QVFW3, QFLAG, QMN)..." />
+            <button id="sendRawCmdBtn" class="btn btn-primary" onclick="sendRawPi30()" disabled>Send to Inverter 1</button>
           </div>
           <pre id="rawPi30Output" class="status-msg hidden" style="white-space:pre-wrap;font-size:0.82rem;"></pre>
           <div id="rawDecodedGrid" class="raw-decoded-grid hidden mt-sm"></div>
@@ -1398,22 +1434,10 @@
                 <div class="field">
                   <label>Timezone (DST / BST ↔ GMT Automatic)</label>
                   <select id="setTimezone" class="touch-input" onchange="onTimezoneSelectChange(this.value)">
-                    <option value="auto">Auto (Raspberry Pi System Timezone)</option>
-                    <option value="__browser__">Auto (Use Browser Timezone)</option>
-                    <option value="Europe/London">Europe/London (UK — GMT/BST)</option>
-                    <option value="Europe/Dublin">Europe/Dublin</option>
-                    <option value="Europe/Berlin">Europe/Berlin (CET/CEST)</option>
-                    <option value="Europe/Paris">Europe/Paris</option>
-                    <option value="Europe/Madrid">Europe/Madrid</option>
-                    <option value="Africa/Johannesburg">Africa/Johannesburg (SAST)</option>
-                    <option value="Australia/Sydney">Australia/Sydney</option>
-                    <option value="Australia/Brisbane">Australia/Brisbane</option>
-                    <option value="Australia/Perth">Australia/Perth</option>
-                    <option value="Pacific/Auckland">Pacific/Auckland</option>
-                    <option value="America/New_York">America/New_York</option>
-                    <option value="America/Chicago">America/Chicago</option>
-                    <option value="America/Los_Angeles">America/Los_Angeles</option>
-                    <option value="UTC">UTC</option>
+                    <optgroup label="Recommended (Automatic)">
+                      <option value="auto" style="font-weight:700;">Auto (Raspberry Pi System Timezone)</option>
+                      <option value="__browser__" style="font-weight:700;">Auto (Use Browser Timezone)</option>
+                    </optgroup>
                   </select>
                 </div>
                 <div class="field">
@@ -1492,6 +1516,10 @@
                 <input type="checkbox" id="setUsbWatchdog" checked />
                 <span>Enable Automatic USB Watchdog (Auto-reset hung USB device &amp; re-bind by Serial #)</span>
               </label>
+              <label class="toggle-row" id="singleUsbParallelWrap">
+                <input type="checkbox" id="setSingleUsbParallel" />
+                <span>Single USB cable for parallel inverters (read other units via parallel bus)</span>
+              </label>
               <button class="btn btn-primary" onclick="saveHardwareSettings()">💾 Save Hardware Settings</button>
               <div id="hwStatus" class="status-msg hidden"></div>
             </div>
@@ -1527,7 +1555,7 @@
           <div id="bmsPackRows" class="form-grid"></div>
           <label class="toggle-row mt">
             <input type="checkbox" id="bmsPrimarySoc" checked />
-            <span>Use BMS Bank as Primary Battery SOC / Voltage / Amps Source (Recommended for LiFePO4)</span>
+            <span>Use BMS Bank for Dashboard Battery info (Voltage, Amps &amp; Watts)</span>
           </label>
           <div class="btn-row mt">
             <button class="btn btn-primary" onclick="saveBmsSettings()">💾 Save BMS Bank Settings</button>
@@ -1608,7 +1636,7 @@
           <ol class="ts-steps">
             <li>Create a free Tailscale account (<a href="https://login.tailscale.com/start" target="_blank" rel="noopener noreferrer">login.tailscale.com/start</a>).</li>
             <li id="tsStepInstall">Install Tailscale on your Raspberry Pi using the button below.</li>
-            <li>Click <strong>Connect to Tailscale</strong> below and approve the link on any phone or PC.</li>
+            <li id="tsStepConnect">Click <strong>Connect to Tailscale</strong> below and approve the link on any phone or PC.</li>
             <li>Install the free Tailscale app on your <a href="https://tailscale.com/download" target="_blank" rel="noopener noreferrer">Phone, Tablet, or PC</a> and sign in with the same account.</li>
           </ol>
           <div id="tsStatusText" class="status-msg mt-sm">Checking Tailscale status on this device...</div>
@@ -1622,7 +1650,7 @@
           <div id="tsExpiryText" class="muted hidden mt-sm" style="font-size:0.86rem;"></div>
           <div id="tsAuthLinkBox" class="status-msg hidden mt-sm"></div>
           <div class="btn-row mt-sm">
-            <a class="btn btn-sm btn-secondary" href="https://login.tailscale.com/start" target="_blank" rel="noopener noreferrer">🌐 Go to Tailscale ↗</a>
+            <a class="btn btn-sm btn-secondary" href="https://login.tailscale.com/start" target="_blank" rel="noopener noreferrer">🌐 Tailscale Sign-Up / Admin ↗</a>
             <a class="btn btn-sm btn-secondary" id="btnTsAppStore" href="https://tailscale.com/download" target="_blank" rel="noopener noreferrer">💻 Download Tailscale App ↗</a>
             <button type="button" class="btn btn-sm btn-secondary" onclick="loadTailscaleStatus()">↻ Check Status</button>
             <button type="button" class="btn btn-sm btn-grid hidden" id="btnTsInstall" onclick="installTailscale()">⬇ Install Tailscale on Raspberry Pi</button>
@@ -1717,7 +1745,7 @@
           <p class="muted">Clean-room, open-source inverter &amp; battery controller built for Raspberry Pi and the solar community — completely free forever under GNU GPL v3.0 with no license keys or expiration.</p>
           <div class="about-box">
             <div class="about-item"><span>Application</span><strong>OpenICM</strong></div>
-            <div class="about-item"><span>Version</span><strong id="aboutVersion">v2.0.1</strong></div>
+            <div class="about-item"><span>Version</span><strong id="aboutVersion">v2.0.3</strong></div>
             <div class="about-item"><span>Authored By</span><strong>Gemini</strong></div>
             <div class="about-item"><span>Directed By</span><strong>Russ Edusei</strong></div>
             <div class="about-item"><span>License</span><strong>GNU GPL v3.0</strong></div>
@@ -1733,7 +1761,7 @@
               <div class="help-body">
                 <ul>
                   <li><strong>All 4 KPI Cards Are Tappable ("Stats for Nerds"):</strong> Tap <strong>Solar PV</strong>, <strong>Battery</strong>, <strong>Grid</strong>, or <strong>Home Load</strong> to open a Deep-Stats modal showing live MPPT/load/BMS breakdowns, today's totals &amp; peaks, per-inverter Today &amp; 30-day kWh (and Ah equivalents), 30-day totals, and all-time records.</li>
-                  <li><strong>Breathing Status Lines:</strong> <strong>Solar PV</strong> gently cycles through <em>Max kW → Peak today → Today kWh</em> (and expands up to a 3×3 grid for 9 inverters). <strong>Battery</strong> cycles through <em>Discharging ↔ XXX Ah remaining</em> / <em>Charging ↔ XXX Ah to go</em> (plus a 3rd <em>Learning</em> state while Auto/Hybrid is still calibrating).</li>
+                  <li><strong>Breathing Status Lines &amp; Global Energy Unit (<code>kWh</code> ↔ <code>Ah</code>):</strong> All 4 Dashboard KPIs gently cycle through live status and today's cumulative energy (including Battery remaining/to-go + live <code>~Xh Ym</code> time to empty/full). Switch between <strong>Kilowatt-Hours (kWh)</strong> and <strong>Amp-Hours (Ah)</strong> in Settings to flip primary/secondary values across KPIs, Power Flow, History charts, Battery &amp; BMS, and Deep Stats.</li>
                   <li><strong>Power Flow Tab (Dashboard 2):</strong> Bright animated SVG energy diagram featuring a stylized illustration of your configured inverter family in the center, directional flows between Solar PV, Utility Grid, optional Generator (on dual-AC-input models), Battery Bank (with live SOC fill and BMS online count), and Home Load. Home Load flow pulses match the color of the active power source(s) (orange Solar, green Battery, red Grid) and intersperse when blending — and every node is tappable!</li>
                   <li><strong>Live Power Flow Chart Style Picker:</strong> Switch the Dashboard's Live Power Flow chart between Line Graph, Area (Filled Line), Grouped Bar, and Stacked Bar.</li>
                   <li><strong>Colorblind-Friendly Status Dots:</strong> A <strong>solid green dot</strong> indicates live online/USB connectivity, while a <strong>hollow blue ring</strong> indicates offline or USB-offline (with <em>comms via Parallel</em> shown on parallel inverter cards).</li>
@@ -1745,9 +1773,9 @@
               <summary>2. Battery Bank, Bluetooth BLE BMS &amp; Smart Capacity Learning</summary>
               <div class="help-body">
                 <ul>
-                  <li><strong>3-Tier SOC Accuracy:</strong> Choose <strong>Red (Voltage)</strong>, <strong>Amber (Capacity Used — Coulomb Counter)</strong> with chemistry profiles &amp; <strong>Auto / Hybrid Learning</strong> (uses your inverter's real Back-to-Battery &amp; Back-to-Grid voltages to learn true usable Ah), or <strong>Green (RS485 / Bluetooth BMS — Best)</strong>. Both <code>Ah</code> and <code>kWh</code> equivalents are shown together across the app.</li>
+                  <li><strong>3-Tier SOC Accuracy:</strong> Choose <strong>Red (Inverter-Reported SOC — Voltage or Inverter-Linked CAN/RS485 BMS)</strong>, <strong>Amber (Capacity Used — Coulomb Counter)</strong> with chemistry profiles &amp; <strong>Auto / Hybrid Learning</strong>, or <strong>Green (Direct RS485 / Bluetooth BMS — Best, includes individual cell voltages)</strong>.</li>
                   <li><strong>Supported BMS Brands (Wired &amp; Bluetooth BLE):</strong> Daly BMS (RS485/UART &amp; Bluetooth BLE), JK BMS (RS485/UART &amp; Bluetooth BLE), JBD / Overkill / Xiaoxiang / LiTime / Redodo (Bluetooth BLE), Pylontech (RS232), Victron BMV/SmartShunt (VE.Direct), and Seplos / Pace / Narada / Shoto (RS485).</li>
-                  <li><strong>Bluetooth Scanner &amp; 5-Min Pause:</strong> Click <strong>Scan Bluetooth BMSs</strong> in Settings — results are split into <em>Likely Home Energy / Battery Devices</em> on top and <em>Other Bluetooth Devices</em> underneath (sorted by strongest signal, with a Stop Scan button). Tap <strong>Pause Bluetooth (5m)</strong> on the Battery &amp; BMS tab whenever you want uninterrupted access on your phone BMS app.</li>
+                  <li><strong>Bluetooth Scanner, Multi-Adapter USB Dongle Selector &amp; Auto-Recovery:</strong> Click <strong>Scan Bluetooth BMSs</strong> in Settings (split into <em>Likely Home Energy</em> vs <em>Other</em>, sorted by RSSI). If you plug in a USB Bluetooth dongle, a <strong>Bluetooth Adapter</strong> dropdown appears automatically in Settings → BMS Bank for zero-SSH switching. OpenICM automatically tracks daily Bluetooth recoveries (with a 5-minute countdown and warning if ≥ 5/day), and lets you <strong>Pause Bluetooth (5m)</strong> anytime for your phone BMS app.</li>
                 </ul>
               </div>
             </details>
@@ -1780,7 +1808,8 @@
               <div class="help-body">
                 <ul>
                   <li><strong>7 Protocol Families:</strong> Voltronic <strong>PI30MAX</strong>, <strong>PI30</strong>, <strong>PI18</strong>, <strong>PI17</strong>, <strong>PI16</strong>, plus <strong>Deye / SunSynk / Sol-Ark (Beta)</strong> and <strong>Growatt SPF/SPH (Beta)</strong> over Modbus RTU.</li>
-                  <li><strong>Parallel-Bus Fallback (<code>QPGSn</code> / <code>PGSn</code>):</strong> If a parallel inverter's USB cable hiccups, OpenICM automatically reads its live telemetry through an online parallel sibling (matched by serial number) and marks the card <em>comms via Parallel</em>.</li>
+                  <li><strong>Parallel-Bus Fallback &amp; Optional Single-USB Parallel Mode (<code>QPGSn</code> / <code>PGSn</code>):</strong> If a parallel inverter's USB cable hiccups, OpenICM automatically reads its live telemetry through an online parallel sibling (matched by serial number) and marks the card <em>comms via Parallel</em>. For Pi Zero / minimal setups, tick <em>Single USB cable for parallel inverters</em> in Settings before scanning to read parallel siblings over a single USB cable.</li>
+                  <li><strong>Raw Command / Modbus Console &amp; Decoded Fields:</strong> On the <strong>Inverters &amp; Alarms</strong> tab, the command console adapts automatically to your inverter family (Voltronic ASCII vs. Deye/SunSynk/Growatt Modbus <code>READ</code> / <code>READ_IN</code>), keeps the raw output on top for forum sharing, and renders labeled <strong>Decoded Fields</strong> boxes underneath (automatically splitting unmapped commands into numbered boxes). Use <code>↑</code> / <code>↓</code> for command history.</li>
                   <li><strong>USB Serial Pinning &amp; Anti-Sleep:</strong> <em>Scan &amp; Auto-Bind Serial #</em> locks each inverter by hardware serial number, disables Linux USB autosuspend, and recovers dropped ports without disturbing healthy inverters.</li>
                 </ul>
               </div>
@@ -1867,6 +1896,38 @@
     </div>
   </div>
 
+  <!-- Guided Voltronic Battery Voltage Calibration Wizard Modal -->
+  <div id="battCalModal" class="model-modal-backdrop hidden" onclick="if(event.target===this) closeBattCalWizard()">
+    <div class="model-modal" style="width:min(560px,100%);" role="dialog" aria-modal="true" aria-labelledby="battCalTitle">
+      <div class="card-header" style="margin-bottom:10px;">
+        <div>
+          <h2 id="battCalTitle" style="margin:0;">🎯 Battery Voltage Calibration Wizard</h2>
+          <div class="muted" id="battCalSubtitle" style="font-size:0.84rem;">Align inverter ADC voltage to your accurate live BMS bank voltage</div>
+        </div>
+        <button type="button" class="btn btn-sm btn-secondary" onclick="closeBattCalWizard()">✕ Close</button>
+      </div>
+      <div class="cmd-risk-banner" style="margin-bottom:10px;">
+        <strong>Supported Voltronic / Axpert Firmwares Only:</strong> Uses incremental <code>BTA+01</code> / <code>BTA-01</code> nudges (~0.05 V/step) and <code>PSAVE</code>. Many newer removable-display firmwares return <code>NAK</code> over USB and cannot be software-calibrated — if so, the wizard stops safely on the first step.
+      </div>
+      <div class="kpi-grid" style="grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:10px;">
+        <div class="kpi-mini"><span class="muted" id="battCalInvLbl">Selected Inv</span><strong id="battCalInvV">-- V</strong></div>
+        <div class="kpi-mini"><span class="muted">Live BMS Bank</span><strong id="battCalBmsV">-- V</strong></div>
+        <div class="kpi-mini"><span class="muted">Difference</span><strong id="battCalDelta">-- V</strong></div>
+      </div>
+      <div id="battCalCurrentWarn" class="status-msg hidden" style="margin-bottom:10px;border-color:#f59e0b;color:#b45309;"></div>
+      <div class="btn-row" style="margin-bottom:10px;">
+        <button type="button" class="btn btn-sm btn-secondary" id="btnCalDown" onclick="battCalStep(-1)">− 0.05 V (BTA-01)</button>
+        <button type="button" class="btn btn-sm btn-secondary" id="btnCalUp" onclick="battCalStep(1)">+ 0.05 V (BTA+01)</button>
+        <button type="button" class="btn btn-sm btn-primary" id="btnCalAuto" onclick="battCalAutoMatch()">⚡ Auto-Match to BMS</button>
+      </div>
+      <div id="battCalLog" class="status-msg" style="min-height:48px;white-space:pre-wrap;font-size:0.84rem;margin-bottom:10px;">Ready. Wait until battery current is near idle (&lt; 5 A) so cable voltage drop does not skew calibration.</div>
+      <div class="btn-row" style="justify-content:space-between;">
+        <button type="button" class="btn btn-sm btn-secondary" onclick="refreshBattCalReadings()">↻ Refresh Readings</button>
+        <button type="button" class="btn btn-sm btn-grid" id="btnCalSave" onclick="battCalSaveEeprom()" disabled>💾 Save Permanently to EEPROM (PSAVE)</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Dismissible Inverter Family & Model Picker Popup -->
   <div id="modelPickerModal" class="model-modal-backdrop hidden" onclick="if(event.target===this) closeModelPicker()">
     <div class="model-modal" role="dialog" aria-modal="true" aria-labelledby="modelModalTitle">
@@ -1884,7 +1945,7 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/js/i18n.js?v=2.0.0"></script>
-  <script src="/static/js/app.js?v=2.0.1"></script>
+  <script src="/static/js/i18n.js?v=2.0.3"></script>
+  <script src="/static/js/app.js?v=2.0.3"></script>
 </body>
 </html>

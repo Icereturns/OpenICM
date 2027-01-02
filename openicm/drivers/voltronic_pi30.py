@@ -542,31 +542,39 @@ class VoltronicPI30Driver(InverterDriver):
                 for p_sn in info.pop("parallel_siblings", []):
                     sibling_candidates.append((p_sn, info))
                 found.append(info)
-        # Add parallel siblings that are NOT directly wired via USB (single-USB Pi Zero mode)
-        for p_sn, parent_info in sibling_candidates:
-            if p_sn not in seen_serials:
-                seen_serials.add(p_sn)
-                found.append({
-                    "serial_number": p_sn,
-                    "port": "parallel_bus",
-                    "transport": "parallel_bus",
-                    "qpi": parent_info.get("qpi", ""),
-                    "qmn": parent_info.get("qmn", ""),
-                    "rated_ac_w": parent_info.get("rated_ac_w", 0.0),
-                    "battery_nominal_v": parent_info.get("battery_nominal_v", 48.0),
-                    "has_pv2": parent_info.get("has_pv2", False),
-                    "guessed_model": parent_info.get("guessed_model", ""),
-                    "via_parallel_bus": True,
-                })
+        # Only add parallel siblings via parallel_bus when opt-in single_usb_parallel mode is enabled
+        if bool(self.hardware_cfg.get("single_usb_parallel", False)):
+            for p_sn, parent_info in sibling_candidates:
+                if p_sn not in seen_serials:
+                    seen_serials.add(p_sn)
+                    found.append({
+                        "serial_number": p_sn,
+                        "port": "parallel_bus",
+                        "transport": "parallel_bus",
+                        "qpi": parent_info.get("qpi", ""),
+                        "qmn": parent_info.get("qmn", ""),
+                        "rated_ac_w": parent_info.get("rated_ac_w", 0.0),
+                        "battery_nominal_v": parent_info.get("battery_nominal_v", 48.0),
+                        "has_pv2": parent_info.get("has_pv2", False),
+                        "guessed_model": parent_info.get("guessed_model", ""),
+                        "via_parallel_bus": True,
+                    })
         return found
 
     def _rebind_by_serial(self) -> Dict[int, Tuple[str, str]]:
-        """Scan ports and re-assign each configured inverter to the OS port matching its pinned serial number."""
+        """Scan direct USB ports and re-assign USB-configured inverters by pinned serial number."""
         found = self.discover_inverters()
-        discovered_map = {item["serial_number"]: (item["port"], item["transport"]) for item in found}
-        inv_cfgs = self.hardware_cfg.get("inverters", [])
+        # Never demote a USB-configured inverter to parallel_bus during startup/reload rebind
+        discovered_map = {
+            item["serial_number"]: (item["port"], item["transport"])
+            for item in found
+            if item.get("transport") != "parallel_bus"
+        }
+        inv_cfgs = [c for c in self.hardware_cfg.get("inverters", []) if c.get("transport") != "parallel_bus"]
         assignments = match_inverters_by_serial(inv_cfgs, discovered_map)
         for conn in self.conns:
+            if conn.transport == "parallel_bus":
+                continue
             if conn.inv_id in assignments:
                 new_port, new_transport = assignments[conn.inv_id]
                 if new_port != conn.port or new_transport != conn.transport:
@@ -1023,13 +1031,30 @@ class VoltronicPI30Driver(InverterDriver):
             return False, f"Unsupported charger mode: {mode}"
         return self._broadcast(cmd, inverter_id, role=role)
 
+    def _prefer_4digit_charge_cmd(self, inverter_id: Optional[int] = None) -> bool:
+        """
+        On PI30MAX / high-power (>=100A) models like Axpert MAX / MKS2-11000, the removable
+        display MCU can falsely ACK 3-digit MUCHGC080 while ignoring it; 4-digit MUCHGC0080
+        is required so try 4-digit first on PI30MAX / >=100A units!
+        """
+        drv = str(self.hardware_cfg.get("driver") or "").lower()
+        if drv == "voltronic_pi30max":
+            return True
+        for inv_id, steps in self._ac_amp_steps.items():
+            if (inverter_id is None or inv_id == inverter_id) and any(s >= 100 for s in steps):
+                return True
+        for inv_id, steps in self._tot_amp_steps.items():
+            if (inverter_id is None or inv_id == inverter_id) and any(s >= 100 for s in steps):
+                return True
+        return False
+
     def set_max_ac_charge_amps(self, amps: int, inverter_id: Optional[int] = None, role: Optional[str] = None) -> Tuple[bool, str]:
         amps_clamped = max(2, min(150, int(amps)))
-        # Automatic NAK fallback across Voltronic PI30 firmware variants:
-        # 1) MUCHGC060 (3-digit standard / Axpert MAX / MKS2)
-        # 2) MUCHGC0,060 (parallel machine-index format)
-        # 3) MUCHGC0060 (4-digit format on some newer 8kW/11kW firmwares)
-        variants = [f"MUCHGC{amps_clamped:03d}", f"MUCHGC0,{amps_clamped:03d}", f"MUCHGC{amps_clamped:04d}"]
+        # PI30MAX / >=100A models require 4-digit MUCHGC0080 first; older 5kW PI30 uses 3-digit MUCHGC060 first
+        if self._prefer_4digit_charge_cmd(inverter_id):
+            variants = [f"MUCHGC{amps_clamped:04d}", f"MUCHGC{amps_clamped:03d}", f"MUCHGC0,{amps_clamped:03d}"]
+        else:
+            variants = [f"MUCHGC{amps_clamped:03d}", f"MUCHGC{amps_clamped:04d}", f"MUCHGC0,{amps_clamped:03d}"]
         last_msg = ""
         for cmd in variants:
             ok, msg = self._broadcast(cmd, inverter_id, role=role)
@@ -1042,7 +1067,10 @@ class VoltronicPI30Driver(InverterDriver):
 
     def set_max_total_charge_amps(self, amps: int, inverter_id: Optional[int] = None, role: Optional[str] = None) -> Tuple[bool, str]:
         amps_clamped = max(10, min(200, int(amps)))
-        variants = [f"MNCHGC{amps_clamped:03d}", f"MNCHGC0,{amps_clamped:03d}", f"MNCHGC{amps_clamped:04d}"]
+        if self._prefer_4digit_charge_cmd(inverter_id):
+            variants = [f"MNCHGC{amps_clamped:04d}", f"MNCHGC{amps_clamped:03d}", f"MNCHGC0,{amps_clamped:03d}"]
+        else:
+            variants = [f"MNCHGC{amps_clamped:03d}", f"MNCHGC{amps_clamped:04d}", f"MNCHGC0,{amps_clamped:03d}"]
         last_msg = ""
         for cmd in variants:
             ok, msg = self._broadcast(cmd, inverter_id, role=role)
@@ -1069,6 +1097,13 @@ class VoltronicPI30Driver(InverterDriver):
         targets = [c for c in self.conns if c.inv_id == inverter_id]
         if not targets:
             return False, f"Inverter {inverter_id} not found"
+        if targets[0].transport == "parallel_bus":
+            return (
+                False,
+                f"Inverter {inverter_id} is communicating via the Parallel Bus (no direct USB link). "
+                "Raw commands require a direct USB/serial connection — select a USB-connected inverter "
+                "or query QPGS0..QPGS8 on a USB-connected unit.",
+            )
         return targets[0].query(cmd)
 
     def set_auto_restart(

@@ -73,6 +73,31 @@ function syncEnergyUnitLabels() {
     const opt = sel.querySelector('option[value="energy"]');
     if (opt) opt.textContent = isAhMode() ? 'Energy (Ah)' : 'Energy (kWh)';
   }
+  // Sync Amber Coulomb / Learned Capacity labels & input box units
+  if ($('socCoulombDesc')) {
+    $('socCoulombDesc').textContent = isAhMode()
+      ? 'Tracks Amp-Hours (Ah) drawn out of the battery and Amp-Hours put back in from grid or solar.'
+      : 'Tracks Energy (kWh) drawn out of the battery and energy put back in from grid or solar.';
+  }
+  if ($('socCoulombCapLabel')) {
+    $('socCoulombCapLabel').innerHTML = isAhMode()
+      ? 'Battery Bank Capacity (Ah) <span class="muted">(Day-1 guide — Auto/Hybrid replaces this once learned)</span>'
+      : 'Battery Bank Capacity (kWh) <span class="muted">(Day-1 guide — Auto/Hybrid replaces this once learned)</span>';
+  }
+  const capInp = $('socCoulombAh');
+  if (capInp) {
+    capInp.step = isAhMode() ? '10' : '0.5';
+    capInp.placeholder = isAhMode() ? 'e.g. 200, 400, 725 (0 = Auto)' : 'e.g. 10, 20, 37 (0 = Auto)';
+    if (currentSettings && currentSettings.bms && document.activeElement !== capInp) {
+      const storedAh = Number(currentSettings.bms.coulomb_capacity_ah || 0);
+      capInp.value = storedAh > 0 ? (isAhMode() ? Math.round(storedAh) : Number(ahToKwh(storedAh).toFixed(1))) : '';
+    }
+  }
+  if ($('socCoulombHybridLabel')) {
+    $('socCoulombHybridLabel').textContent = isAhMode()
+      ? 'Auto / Hybrid Learning — learns real usable Ah between Back-to-Battery & Back-to-Grid'
+      : 'Auto / Hybrid Learning — learns real usable kWh between Back-to-Battery & Back-to-Grid';
+  }
 }
 
 function tempUnitLabel() {
@@ -360,6 +385,7 @@ function renderStatus(data) {
   syncEnergyUnitLabels();
   if (data.active_model) activeModelSpec = data.active_model;
   updateRawConsoleForFamily();
+  updateDynamicInverterButtons();
   $('siteName').textContent = data.site_name || 'OpenICM';
   if (data.version && $('aboutVersion')) {
     $('aboutVersion').textContent = `v${data.version}`;
@@ -1090,7 +1116,9 @@ function renderBmsPanel(bank) {
   $('bmsBankI').textContent = `${bSign}${Number(bank.total_current || 0).toFixed(1)} A (${Math.round(bank.total_watts || 0)} W)`;
   const bankRemAh = Number(bank.total_remaining_ah || 0);
   const bankCapAh = Number(bank.total_capacity_ah || 0);
-  $('bmsBankAh').textContent = `${bankRemAh.toFixed(0)} / ${bankCapAh.toFixed(0)} Ah (${ahToKwh(bankRemAh).toFixed(1)} / ${ahToKwh(bankCapAh).toFixed(1)} kWh)`;
+  $('bmsBankAh').textContent = isAhMode()
+    ? `${bankRemAh.toFixed(0)} / ${bankCapAh.toFixed(0)} Ah (${ahToKwh(bankRemAh).toFixed(1)} / ${ahToKwh(bankCapAh).toFixed(1)} kWh)`
+    : `${ahToKwh(bankRemAh).toFixed(1)} / ${ahToKwh(bankCapAh).toFixed(1)} kWh (${bankRemAh.toFixed(0)} / ${bankCapAh.toFixed(0)} Ah)`;
   $('bmsBankDelta').textContent = `${Number(bank.max_cell_delta_mv || 0).toFixed(1)} mV`;
 
   const packs = bank.packs;
@@ -1135,7 +1163,9 @@ function renderBmsPanel(bank) {
   $('bmsDeltaMv').textContent = `${Number(bms.cell_delta_mv || 0).toFixed(1)} mV`;
   const pRemAh = Number(bms.remaining_ah || 0);
   const pCapAh = Number(bms.capacity_ah || 0);
-  $('bmsRemAh').textContent = `${pRemAh.toFixed(0)} / ${pCapAh.toFixed(0)} Ah (${ahToKwh(pRemAh).toFixed(1)} kWh · ${bms.cycles || 0} cyc)`;
+  $('bmsRemAh').textContent = isAhMode()
+    ? `${pRemAh.toFixed(0)} / ${pCapAh.toFixed(0)} Ah (${ahToKwh(pRemAh).toFixed(1)} kWh · ${bms.cycles || 0} cyc)`
+    : `${ahToKwh(pRemAh).toFixed(1)} / ${ahToKwh(pCapAh).toFixed(1)} kWh (${pRemAh.toFixed(0)} Ah · ${bms.cycles || 0} cyc)`;
 
   const cells = bms.cell_voltages || [];
   $('bmsCellSummary').textContent = cells.length
@@ -1286,9 +1316,46 @@ function renderInverterDeepDive(tel) {
   `;
 }
 
+function getSelectedInverterName() {
+  const invs = (latestTelemetry && latestTelemetry.inverters) || [];
+  const inv = invs.find(i => i.inverter_id === selectedInverterId) || invs[0];
+  return (inv && inv.name) ? inv.name : `Inverter ${selectedInverterId || 1}`;
+}
+
+function updateDynamicInverterButtons() {
+  const invName = getSelectedInverterName();
+  const scope = $('ctrlTargetScope') ? $('ctrlTargetScope').value : 'all';
+  const scopeLabels = {
+    all: 'All Inverters',
+    main: 'Main Bank',
+    charger_only: 'Charger-Only Units',
+    selected: invName,
+  };
+  const scopeTarget = scopeLabels[scope] || invName;
+  if ($('btnResetSelectedUsb')) $('btnResetSelectedUsb').textContent = `↻ Reset ${invName} USB`;
+  if ($('applyParamsBtn')) $('applyParamsBtn').textContent = `Apply Parameters to ${scopeTarget} (2-Step Confirm)`;
+  if ($('applyModelFeatBtn')) $('applyModelFeatBtn').textContent = `Apply Model Features to ${scopeTarget} (2-Step Confirm)`;
+  if ($('sendRawCmdBtn')) $('sendRawCmdBtn').textContent = `Send to ${invName}`;
+  if ($('rawTargetPill')) $('rawTargetPill').textContent = `Target: ${invName}`;
+  // Show Battery Calibration Wizard button ONLY for Voltronic/Axpert families
+  const calBtn = $('btnBattCalWizard');
+  if (calBtn) {
+    const fam = getActiveDriverFamily();
+    const isVoltronic = fam.startsWith('voltronic_');
+    const bmsOnline = !!(latestBms && Number(latestBms.connected_count || 0) > 0);
+    calBtn.classList.toggle('hidden', !isVoltronic);
+    calBtn.disabled = !bmsOnline;
+    calBtn.textContent = `🎯 Calibrate ${invName} Voltage`;
+    calBtn.title = bmsOnline
+      ? `Calibrate ${invName}'s ADC voltage against your live BMS bank (supported Voltronic firmwares only)`
+      : 'Connect a live RS485 or Bluetooth BMS first to use the Battery Calibration Wizard';
+  }
+}
+
 function selectInverterChip(invId) {
   selectedInverterId = invId;
   syncedParamSnapshot = null;
+  updateDynamicInverterButtons();
   if (latestTelemetry) {
     renderInverterDeepDive(latestTelemetry);
     syncParamControlsFromTelemetry(latestTelemetry, true);
@@ -1329,6 +1396,8 @@ function syncParamControlsFromTelemetry(tel, forcePopulate = false) {
   }
 
   if (forcePopulate || !syncedParamSnapshot || syncedParamSnapshot.inverter_id !== inv.inverter_id) {
+    if ($('ctrlOutputPrio')) $('ctrlOutputPrio').value = inv.output_priority || 'SBU';
+    if ($('ctrlChargerPrio')) $('ctrlChargerPrio').value = inv.charger_priority || 'SOLAR_ONLY';
     populateAmpDropdown('ctrlAcAmps', inv.supported_ac_charge_amps, inv.max_ac_charge_amps);
     populateAmpDropdown('ctrlTotAmps', inv.supported_total_charge_amps, inv.max_total_charge_amps);
     $('ctrlBulkV').value = Number(inv.bulk_voltage).toFixed(1);
@@ -1339,6 +1408,8 @@ function syncParamControlsFromTelemetry(tel, forcePopulate = false) {
     $('ctrlOvertempRestart').checked = !!inv.overtemp_restart_enabled;
     syncedParamSnapshot = {
       inverter_id: inv.inverter_id,
+      output_priority: inv.output_priority || 'SBU',
+      charger_priority: inv.charger_priority || 'SOLAR_ONLY',
       max_ac_charge_amps: Number(inv.max_ac_charge_amps),
       max_total_charge_amps: Number(inv.max_total_charge_amps),
       bulk_voltage: Number(Number(inv.bulk_voltage).toFixed(1)),
@@ -1349,6 +1420,7 @@ function syncParamControlsFromTelemetry(tel, forcePopulate = false) {
       overtemp_restart: !!inv.overtemp_restart_enabled,
     };
   }
+  updateDynamicInverterButtons();
   setParamControlsLocked(false, `✓ Synced live values from ${inv.name} (Serial ${inv.serial_number || 'N/A'})`);
 }
 
@@ -1473,6 +1545,56 @@ function onLiveChartTypeChange(val) {
     liveChart = null;
   }
   renderLiveTrendChart();
+}
+
+const GLOBAL_FALLBACK_TIMEZONES = [
+  'Africa/Accra', 'Africa/Cairo', 'Africa/Johannesburg', 'Africa/Lagos', 'Africa/Nairobi',
+  'America/Anchorage', 'America/Bogota', 'America/Buenos_Aires', 'America/Chicago', 'America/Denver',
+  'America/Halifax', 'America/Los_Angeles', 'America/Mexico_City', 'America/New_York', 'America/Phoenix',
+  'America/Sao_Paulo', 'America/Toronto', 'America/Vancouver',
+  'Asia/Bangkok', 'Asia/Colombo', 'Asia/Dhaka', 'Asia/Dubai', 'Asia/Hong_Kong', 'Asia/Jakarta',
+  'Asia/Karachi', 'Asia/Kathmandu', 'Asia/Kolkata', 'Asia/Kuala_Lumpur', 'Asia/Manila', 'Asia/Riyadh',
+  'Asia/Seoul', 'Asia/Shanghai', 'Asia/Singapore', 'Asia/Taipei', 'Asia/Tehran', 'Asia/Tokyo',
+  'Australia/Adelaide', 'Australia/Brisbane', 'Australia/Darwin', 'Australia/Melbourne', 'Australia/Perth', 'Australia/Sydney',
+  'Europe/Amsterdam', 'Europe/Athens', 'Europe/Berlin', 'Europe/Brussels', 'Europe/Dublin', 'Europe/Helsinki',
+  'Europe/Istanbul', 'Europe/Lisbon', 'Europe/London', 'Europe/Madrid', 'Europe/Paris', 'Europe/Rome',
+  'Europe/Stockholm', 'Europe/Vienna', 'Europe/Warsaw', 'Europe/Zurich',
+  'Pacific/Auckland', 'Pacific/Fiji', 'Pacific/Honolulu', 'UTC',
+];
+
+let _tzPopulated = false;
+function populateGlobalTimezones() {
+  const sel = $('setTimezone');
+  if (!sel || _tzPopulated) return;
+  _tzPopulated = true;
+  let zones = GLOBAL_FALLBACK_TIMEZONES;
+  try {
+    if (typeof Intl !== 'undefined' && typeof Intl.supportedValuesOf === 'function') {
+      const all = Intl.supportedValuesOf('timeZone');
+      if (Array.isArray(all) && all.length > 50) {
+        zones = [...all, 'UTC'].filter((v, i, a) => a.indexOf(v) === i).sort();
+      }
+    }
+  } catch (_) {}
+  const groups = {};
+  zones.forEach(z => {
+    const region = z.includes('/') ? z.split('/')[0] : 'Other';
+    if (!groups[region]) groups[region] = [];
+    groups[region].push(z);
+  });
+  Object.keys(groups).sort().forEach(region => {
+    const og = document.createElement('optgroup');
+    og.label = region;
+    groups[region].forEach(z => {
+      const opt = document.createElement('option');
+      opt.value = z;
+      opt.textContent = z === 'Europe/London' ? 'Europe/London (UK — GMT/BST)'
+        : (z === 'Asia/Kolkata' ? 'Asia/Kolkata (India — IST)'
+          : (z === 'Africa/Accra' ? 'Africa/Accra (Ghana — GMT)' : z));
+      og.appendChild(opt);
+    });
+    sel.appendChild(og);
+  });
 }
 
 function onTimezoneSelectChange(val) {
@@ -1653,8 +1775,28 @@ async function loadSchedule() {
   try {
     const res = await api('/api/schedule');
     scheduleSlots = res.slots || [];
+    const firstChg = scheduleSlots.find(s => s.output_mode === 'GRID' && s.charger_mode !== 'SOLAR_ONLY');
+    if ($('schedGridAmps')) {
+      const a = firstChg && firstChg.ac_charge_amps ? Number(firstChg.ac_charge_amps) : 0;
+      $('schedGridAmps').value = String([0, 10, 20, 30, 40, 50, 60, 80, 100].includes(a) ? a : 0);
+    }
     renderSlotGrid();
   } catch (e) { showToast(e.message, true); }
+}
+
+function getSelectedScheduleAmps() {
+  const v = $('schedGridAmps') ? parseInt($('schedGridAmps').value, 10) : 0;
+  return v > 0 ? v : null;
+}
+
+function applyScheduleGridAmps(val) {
+  const amps = parseInt(val, 10) > 0 ? parseInt(val, 10) : null;
+  scheduleSlots.forEach(s => {
+    if (s.output_mode === 'GRID' && s.charger_mode !== 'SOLAR_ONLY') {
+      s.ac_charge_amps = amps;
+    }
+  });
+  renderSlotGrid();
 }
 
 function renderSlotGrid() {
@@ -1689,7 +1831,7 @@ function renderSlotGrid() {
 function cycleSlot(idx) {
   const s = scheduleSlots[idx];
   if (s.output_mode === 'SBU') {
-    s.output_mode = 'GRID'; s.charger_mode = 'UTILITY_AND_SOLAR'; s.ac_charge_amps = 60;
+    s.output_mode = 'GRID'; s.charger_mode = 'UTILITY_AND_SOLAR'; s.ac_charge_amps = getSelectedScheduleAmps();
   } else if (s.output_mode === 'GRID' && s.charger_mode !== 'SOLAR_ONLY') {
     s.output_mode = 'GRID'; s.charger_mode = 'SOLAR_ONLY'; s.ac_charge_amps = null;
   } else {
@@ -1699,9 +1841,10 @@ function cycleSlot(idx) {
 }
 
 function presetSchedule(kind) {
+  const amps = getSelectedScheduleAmps();
   scheduleSlots.forEach((s, idx) => {
     if (kind === 'offpeak' && idx < 12) {
-      s.output_mode = 'GRID'; s.charger_mode = 'UTILITY_AND_SOLAR'; s.ac_charge_amps = 60;
+      s.output_mode = 'GRID'; s.charger_mode = 'UTILITY_AND_SOLAR'; s.ac_charge_amps = amps;
     } else {
       s.output_mode = 'SBU'; s.charger_mode = 'SOLAR_ONLY'; s.ac_charge_amps = null;
     }
@@ -2768,7 +2911,7 @@ async function applyInverterParams() {
   }
   const scope = $('ctrlTargetScope').value;
   const labels = {
-    selected: `Inverter ${selectedInverterId}`,
+    selected: getSelectedInverterName(),
     main: 'Main / Parallel Bank',
     charger_only: 'Charger-Only Units',
     all: 'All Inverters',
@@ -2777,6 +2920,8 @@ async function applyInverterParams() {
 
   // Compute diff-only payload so unchanged settings are NEVER needlessly rewritten
   const nextVals = {
+    output_priority: $('ctrlOutputPrio') ? $('ctrlOutputPrio').value : undefined,
+    charger_priority: $('ctrlChargerPrio') ? $('ctrlChargerPrio').value : undefined,
     max_ac_charge_amps: parseInt($('ctrlAcAmps').value, 10),
     max_total_charge_amps: parseInt($('ctrlTotAmps').value, 10),
     bulk_voltage: Number(parseFloat($('ctrlBulkV').value).toFixed(1)),
@@ -2919,6 +3064,8 @@ const ADV_CMD_CAUTION = [
   ['F50', 'DANGER: Output frequency (F50/F60) — NEVER change on live grid or parallel system!'],
   ['POPM1', 'DANGER: Output mode (Single/Parallel/3-Phase) — Standby ONLY; wrong setting causes parallel fault!'],
   ['PF', 'DANGER: Factory Reset — wipes ALL custom voltages, limits, and parallel settings!'],
+  ['ATE1', 'CAUTION: Enables removable-display passthrough / factory test mode — can disrupt normal control & parallel sync, and ATE0 often returns NAK, leaving a full dead power-down & reboot as the only exit!'],
+  ['ATE0', 'Attempts to exit ATE1 display passthrough mode — on many newer removable-display firmwares this returns NAK (Not Acknowledged); the only way to clear ATE1 is to power the inverter completely off (dead) and reboot it.'],
 ];
 
 const MODBUS_DEYE_QUICK = [
@@ -3207,11 +3354,7 @@ function renderRawDecodedBoxes(cmd, response, ok) {
     grid.innerHTML = '';
     return;
   }
-  const knownCount = cards.filter(c => c.known).length;
-  const hdrText = knownCount > 0
-    ? `Decoded Fields (${knownCount}/${cards.length} annotated)`
-    : `Split Response Fields (${cards.length} values — unmapped command)`;
-  grid.innerHTML = `<div class="raw-decoded-hdr">${hdrText}</div>` + cards.map(c => `
+  grid.innerHTML = '<div class="raw-decoded-hdr">Decoded Fields</div>' + cards.map(c => `
     <div class="raw-field-box ${c.known ? '' : 'raw-field-unknown'}">
       <span class="raw-field-lbl">${c.lbl}</span>
       <span class="raw-field-val">${c.val}</span>
@@ -3219,6 +3362,176 @@ function renderRawDecodedBoxes(cmd, response, ok) {
     </div>
   `).join('');
   grid.classList.remove('hidden');
+}
+
+// Terminal-style command history (Up/Down arrow + Enter) for Raw Command Console
+let _rawCmdHistory = (() => {
+  try {
+    const arr = JSON.parse(localStorage.getItem('openicm_raw_cmd_history') || '[]');
+    return Array.isArray(arr) ? arr.slice(0, 30) : [];
+  } catch (_) { return []; }
+})();
+let _rawCmdHistIdx = -1;
+
+function recordRawCmdHistory(cmd) {
+  const c = String(cmd || '').trim();
+  if (!c) return;
+  _rawCmdHistory = [c, ..._rawCmdHistory.filter(x => x !== c)].slice(0, 30);
+  _rawCmdHistIdx = -1;
+  try { localStorage.setItem('openicm_raw_cmd_history', JSON.stringify(_rawCmdHistory)); } catch (_) {}
+}
+
+function onRawCmdKeyDown(ev) {
+  const inp = $('rawPi30Input');
+  if (!inp) return;
+  if (ev.key === 'ArrowUp') {
+    if (!_rawCmdHistory.length) return;
+    ev.preventDefault();
+    _rawCmdHistIdx = Math.min(_rawCmdHistory.length - 1, _rawCmdHistIdx + 1);
+    inp.value = _rawCmdHistory[_rawCmdHistIdx];
+    setSendRawEnabled(true);
+  } else if (ev.key === 'ArrowDown') {
+    if (_rawCmdHistIdx <= -1) return;
+    ev.preventDefault();
+    _rawCmdHistIdx -= 1;
+    inp.value = _rawCmdHistIdx >= 0 ? _rawCmdHistory[_rawCmdHistIdx] : '';
+    setSendRawEnabled(inp.value.trim().length > 0);
+  } else if (ev.key === 'Enter') {
+    if (inp.value.trim().length > 0) {
+      ev.preventDefault();
+      sendRawPi30();
+    }
+  }
+}
+
+// ---------- Guided Voltronic Battery Voltage Calibration Wizard ----------
+let _battCalDirty = false;
+let _battCalBusy = false;
+
+function openBattCalWizard() {
+  const modal = $('battCalModal');
+  if (!modal) return;
+  _battCalDirty = false;
+  _battCalBusy = false;
+  if ($('btnCalSave')) $('btnCalSave').disabled = true;
+  if ($('battCalTitle')) $('battCalTitle').textContent = `🎯 Calibrate ${getSelectedInverterName()} Voltage`;
+  if ($('battCalInvLbl')) $('battCalInvLbl').textContent = getSelectedInverterName();
+  if ($('battCalLog')) $('battCalLog').textContent = 'Ready. Wait until battery current is near idle (< 5 A) so cable voltage drop does not skew calibration.';
+  refreshBattCalReadings();
+  modal.classList.remove('hidden');
+}
+
+function closeBattCalWizard() {
+  if ($('battCalModal')) $('battCalModal').classList.add('hidden');
+}
+
+function refreshBattCalReadings() {
+  const invs = (latestTelemetry && latestTelemetry.inverters) || [];
+  const inv = invs.find(i => i.inverter_id === selectedInverterId) || invs[0];
+  const invV = inv ? Number(inv.battery_voltage || 0) : 0;
+  const bmsV = latestBms && Number(latestBms.connected_count || 0) > 0 ? Number(latestBms.avg_voltage || 0) : 0;
+  const bmsA = latestBms && Number(latestBms.connected_count || 0) > 0 ? Number(latestBms.total_current || 0) : Number((latestTelemetry && latestTelemetry.battery_amps) || 0);
+  if ($('battCalInvV')) $('battCalInvV').textContent = invV > 0 ? `${invV.toFixed(2)} V` : '-- V';
+  if ($('battCalBmsV')) $('battCalBmsV').textContent = bmsV > 0 ? `${bmsV.toFixed(2)} V` : 'Offline';
+  if ($('battCalDelta')) {
+    if (invV > 0 && bmsV > 0) {
+      const diff = invV - bmsV;
+      $('battCalDelta').textContent = `${diff >= 0 ? '+' : ''}${diff.toFixed(2)} V`;
+    } else {
+      $('battCalDelta').textContent = '-- V';
+    }
+  }
+  const warn = $('battCalCurrentWarn');
+  if (warn) {
+    if (Math.abs(bmsA) > 5.0) {
+      warn.textContent = `⚠ High battery current (${bmsA.toFixed(1)} A). Wait until battery is near idle (< 5 A) so cable voltage drop isn't baked into the inverter calibration.`;
+      warn.classList.remove('hidden');
+    } else {
+      warn.classList.add('hidden');
+    }
+  }
+  return { invV, bmsV, bmsA };
+}
+
+async function battCalStep(dir) {
+  if (_battCalBusy) return false;
+  const cmd = dir > 0 ? 'BTA+01' : 'BTA-01';
+  const log = $('battCalLog');
+  _battCalBusy = true;
+  if (log) log.textContent = `Sending ${cmd} to ${getSelectedInverterName()}...`;
+  try {
+    const res = await api('/api/inverter/raw-command', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ command: cmd, inverter_id: selectedInverterId || 1 }),
+    });
+    const resp = String(res.response || '').trim();
+    if (!res.ok || /^NAK$/i.test(resp)) {
+      if (log) log.textContent = `✗ ${cmd} returned ${resp || 'ERROR'} — this inverter's firmware or removable display does not support software BTA voltage calibration over USB.`;
+      return false;
+    }
+    _battCalDirty = true;
+    if ($('btnCalSave')) $('btnCalSave').disabled = false;
+    if (log) log.textContent = `✓ ${cmd} -> ${resp} (temporary RAM nudge applied; tap Save Permanently to EEPROM once matched).`;
+    await new Promise(r => setTimeout(r, 1200));
+    const st = await api('/api/status');
+    renderStatus(st);
+    refreshBattCalReadings();
+    return true;
+  } catch (e) {
+    if (log) log.textContent = `✗ ${e.message}`;
+    return false;
+  } finally {
+    _battCalBusy = false;
+  }
+}
+
+async function battCalAutoMatch() {
+  if (_battCalBusy) return;
+  const log = $('battCalLog');
+  const maxSteps = 25; // Hard safety cap (~1.25 V)
+  for (let i = 0; i < maxSteps; i++) {
+    const { invV, bmsV } = refreshBattCalReadings();
+    if (invV <= 0 || bmsV <= 0) {
+      if (log) log.textContent = '✗ Both inverter and live BMS voltage must be online to auto-match.';
+      return;
+    }
+    const diff = invV - bmsV;
+    if (Math.abs(diff) <= 0.05) {
+      if (log) log.textContent = `✓ Matched within ±0.05 V (${invV.toFixed(2)} V vs BMS ${bmsV.toFixed(2)} V). Click Save Permanently to EEPROM (PSAVE) to keep across reboots.`;
+      return;
+    }
+    const ok = await battCalStep(diff > 0 ? -1 : 1);
+    if (!ok) return;
+  }
+  if (log) log.textContent = 'Stopped at ±1.25 V safety limit. Review readings before saving.';
+}
+
+async function battCalSaveEeprom() {
+  if (!_battCalDirty || _battCalBusy) return;
+  if (!confirm(`Save the new battery voltage calibration permanently to ${getSelectedInverterName()}'s EEPROM (PSAVE)?`)) return;
+  const log = $('battCalLog');
+  _battCalBusy = true;
+  try {
+    const res = await api('/api/inverter/raw-command', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ command: 'PSAVE', inverter_id: selectedInverterId || 1 }),
+    });
+    const resp = String(res.response || '').trim();
+    if (res.ok && !/^NAK$/i.test(resp)) {
+      _battCalDirty = false;
+      if ($('btnCalSave')) $('btnCalSave').disabled = true;
+      if (log) log.textContent = `✓ PSAVE -> ${resp}. Calibration saved permanently to EEPROM!`;
+      showToast('Battery voltage calibration saved to inverter EEPROM');
+    } else {
+      if (log) log.textContent = `✗ PSAVE returned ${resp || 'ERROR'}.`;
+    }
+  } catch (e) {
+    if (log) log.textContent = `✗ ${e.message}`;
+  } finally {
+    _battCalBusy = false;
+  }
 }
 
 let _advCmdRendered = false;
@@ -3237,6 +3550,7 @@ function toggleAdvancedCmdRef() {
 async function sendRawPi30(explicitCmd = null) {
   const cmd = (explicitCmd != null ? explicitCmd : ($('rawPi30Input').value || '')).trim();
   if (!cmd) return showToast('Enter an inverter command first', true);
+  recordRawCmdHistory(cmd);
   setSendRawEnabled(false);
   const out = $('rawPi30Output');
   out.classList.remove('hidden');
@@ -3283,7 +3597,12 @@ function renderSocMethodStatus(info) {
   }
   if ($('socStatTracked')) {
     const estTag = info.capacity_is_estimated ? ' (Auto/Est)' : '';
-    $('socStatTracked').textContent = `${Number(info.remaining_ah || 0).toFixed(1)} / ${Number(info.effective_capacity_ah || 0).toFixed(0)} Ah${estTag} (${Number(info.coulomb_soc || 0).toFixed(1)}%)`;
+    const remAh = Number(info.remaining_ah || 0);
+    const capAh = Number(info.effective_capacity_ah || 0);
+    const trackedStr = isAhMode()
+      ? `${remAh.toFixed(1)} / ${capAh.toFixed(0)} Ah (${ahToKwh(remAh).toFixed(1)} / ${ahToKwh(capAh).toFixed(1)} kWh)`
+      : `${ahToKwh(remAh).toFixed(1)} / ${ahToKwh(capAh).toFixed(1)} kWh (${remAh.toFixed(0)} / ${capAh.toFixed(0)} Ah)`;
+    $('socStatTracked').textContent = `${trackedStr}${estTag} (${Number(info.coulomb_soc || 0).toFixed(1)}%)`;
   }
   if ($('socStatSeenV')) {
     $('socStatSeenV').textContent = (info.min_v_seen != null && info.max_v_seen != null)
@@ -3306,7 +3625,9 @@ function renderSocMethodStatus(info) {
 
 async function saveSocMethodSettings() {
   const capVal = parseFloat($('socCoulombAh') ? $('socCoulombAh').value : '0');
-  const capAh = (!isNaN(capVal) && capVal >= 0) ? capVal : 0;
+  const rawCap = (!isNaN(capVal) && capVal >= 0) ? capVal : 0;
+  // Convert kWh input back to Ah for consistent backend storage
+  const capAh = isAhMode() ? rawCap : Math.round(kwhToAh(rawCap));
   const hybrid = $('socCoulombHybrid') ? $('socCoulombHybrid').checked : true;
   const chemistry = $('socCoulombChemistry') ? $('socCoulombChemistry').value : 'lifepo4';
   try {
@@ -3356,7 +3677,10 @@ async function loadSettings() {
       $('socCoulombChemistry').value = bmsCfg.coulomb_chemistry || 'lifepo4';
     }
     if ($('socCoulombAh')) {
-      $('socCoulombAh').value = bmsCfg.coulomb_capacity_ah > 0 ? bmsCfg.coulomb_capacity_ah : '';
+      const storedAh = Number(bmsCfg.coulomb_capacity_ah || 0);
+      $('socCoulombAh').value = storedAh > 0
+        ? (isAhMode() ? Math.round(storedAh) : Number(ahToKwh(storedAh).toFixed(1)))
+        : '';
     }
     if ($('socCoulombHybrid')) {
       $('socCoulombHybrid').checked = bmsCfg.coulomb_auto_hybrid !== false;
@@ -3403,6 +3727,7 @@ async function loadSettings() {
     const sys = s.system || {};
     $('setSiteName').value = sys.site_name || 'My Solar System';
     if ($('setTimezone')) {
+      populateGlobalTimezones();
       const tz = sys.timezone || 'auto';
       if (![...$('setTimezone').options].some(o => o.value === tz)) {
         const opt = document.createElement('option');
@@ -3430,6 +3755,7 @@ async function loadSettings() {
     if ($('setModelId')) $('setModelId').value = activeModelId;
     updateSelectedModelBanner();
     $('setUsbWatchdog').checked = hw.usb_watchdog_enabled !== false;
+    if ($('setSingleUsbParallel')) $('setSingleUsbParallel').checked = !!hw.single_usb_parallel;
     fleetConfig = (hw.inverters || []).map((inv, idx) => {
       const rawSn = String(inv.serial_number || '').trim();
       const validSn = rawSn && rawSn.length >= 8 && rawSn.length <= 20 && /^\d+$/.test(rawSn) && !/^[01]+$/.test(rawSn) ? rawSn : '';
@@ -3516,6 +3842,8 @@ async function loadTailscaleStatus() {
     const st = await api('/api/system/tailscale/status');
     const stepInstall = $('tsStepInstall');
     if (stepInstall) stepInstall.classList.toggle('hidden', !!st.installed);
+    const stepConnect = $('tsStepConnect');
+    if (stepConnect) stepConnect.classList.toggle('hidden', !!st.connected);
     if (st.connected && _tsPollTimer) {
       clearInterval(_tsPollTimer);
       _tsPollTimer = null;
@@ -3926,6 +4254,7 @@ async function saveHardwareSettings() {
           driver: $('setDriver').value,
           model: $('setModelId') ? $('setModelId').value : activeModelId,
           usb_watchdog_enabled: $('setUsbWatchdog').checked,
+          single_usb_parallel: $('setSingleUsbParallel') ? $('setSingleUsbParallel').checked : false,
           inverters: invs.map(i => ({ ...i, model: $('setModelId') ? $('setModelId').value : activeModelId })),
         },
       }),
@@ -3967,7 +4296,10 @@ function renderBmsPackRows() {
       badge.textContent = '0 Packs (Inverter Estimate)';
     } else {
       const totalAh = bmsPacksConfig.reduce((s, p) => s + (parseFloat(p.capacity_ah) || 0), 0);
-      badge.textContent = `${bmsPacksConfig.length} Pack${bmsPacksConfig.length === 1 ? '' : 's'} (${Math.round(totalAh)} Ah Total)`;
+      const totStr = isAhMode()
+        ? `${Math.round(totalAh)} Ah (${ahToKwh(totalAh).toFixed(1)} kWh)`
+        : `${ahToKwh(totalAh).toFixed(1)} kWh (${Math.round(totalAh)} Ah)`;
+      badge.textContent = `${bmsPacksConfig.length} Pack${bmsPacksConfig.length === 1 ? '' : 's'} (${totStr} Total)`;
     }
   }
   if (bmsPacksConfig.length === 0) {
@@ -4003,7 +4335,7 @@ function renderBmsPackRows() {
       <input type="text" class="touch-input" value="${p.port}" ${macLocked ? 'readonly style="opacity:0.75;cursor:not-allowed;"' : ''} onchange="bmsPacksConfig[${idx}].port = this.value" placeholder="${isBle ? 'AA:BB:CC:DD:EE:FF' : '/dev/ttyUSB' + (idx + 2)}" title="${macLocked ? 'Locked Bluetooth MAC (discovered/connected)' : (isBle ? 'Bluetooth MAC Address (manual entry)' : 'Serial Port')}" />
       <input type="number" class="touch-input" value="${isBle ? 0 : p.baudrate}" ${isBle ? 'disabled style="opacity:0.45;"' : ''} onchange="bmsPacksConfig[${idx}].baudrate = parseInt(this.value,10)||9600" title="${isBle ? 'Not used for Bluetooth BLE' : 'Baud Rate'}" />
       <input type="number" class="touch-input" value="${p.cell_count}" min="4" max="32" onchange="bmsPacksConfig[${idx}].cell_count = parseInt(this.value,10)||16" title="Cells (e.g. 16)" />
-      <input type="number" class="touch-input" value="${p.capacity_ah}" onchange="bmsPacksConfig[${idx}].capacity_ah = parseFloat(this.value)||280; renderBmsPackRows();" title="Capacity (Ah)" />
+      <input type="number" class="touch-input" step="${isAhMode() ? '10' : '0.1'}" value="${isAhMode() ? Math.round(p.capacity_ah || 280) : Number(ahToKwh(p.capacity_ah || 280).toFixed(1))}" onchange="const v = parseFloat(this.value) || 0; bmsPacksConfig[${idx}].capacity_ah = isAhMode() ? (v || 280) : Math.round(kwhToAh(v) || 280); renderBmsPackRows();" title="${isAhMode() ? 'Capacity (Ah)' : 'Capacity (kWh)'}" />
       <input type="number" class="touch-input" value="${isBle ? 0 : p.address}" min="0" max="15" ${isBle ? 'disabled style="opacity:0.45;"' : ''} onchange="bmsPacksConfig[${idx}].address = parseInt(this.value,10)||0" title="${isBle ? 'Not used for Bluetooth BLE' : 'RS485 Addr'}" />
       <button class="btn btn-sm btn-danger" onclick="removeBmsPackRow(${idx})">✕</button>
     </div>
@@ -5186,6 +5518,8 @@ function onEnergyUnitChange(unit) {
     body: JSON.stringify({ system: { energy_unit: energyUnit } }),
   }).catch(() => {});
   if (latestStatusData) renderStatus(latestStatusData);
+  if (latestBms) renderBmsPanel(latestBms);
+  renderBmsPackRows();
   if (currentHistoryItems && currentHistoryItems.length) {
     loadHistory(currentHistoryPeriod, currentHistoryDays, currentHistoryRange.start || null, currentHistoryRange.end || null, true);
   }

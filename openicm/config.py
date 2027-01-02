@@ -45,6 +45,7 @@ DEFAULT_SETTINGS = {
         ],
         "usb_watchdog_enabled": True,
         "usb_watchdog_max_failures": 20,
+        "single_usb_parallel": False,  # Opt-in: read parallel siblings via 1 USB cable (Pi Zero)
     },
     "bms": {
         "use_as_primary_soc": True,

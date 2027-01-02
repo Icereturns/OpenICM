@@ -69,6 +69,8 @@ class BatterySocTracker:
         self._learned_capacity_ah: float = 0.0
         self._cycle_ah_discharged: float = 0.0
         self._cycle_ah_charged: float = 0.0
+        self._saw_full_anchor: bool = False
+        self._saw_empty_anchor: bool = False
         self._min_v_seen: Optional[float] = None
         self._max_v_seen: Optional[float] = None
         self._min_a_seen: Optional[float] = None
@@ -209,7 +211,8 @@ class BatterySocTracker:
 
             # Full-charge anchor: reached user's Back-to-Battery top voltage + tapering/idle charge current
             if v_norm >= full_v and 0.0 <= battery_amps <= max(5.0, cap_ah * 0.03):
-                if self._cycle_ah_charged >= 30.0:
+                # Only learn capacity on a genuine Empty -> Full swing so partial multi-day cycles never stack up!
+                if self._saw_empty_anchor and self._cycle_ah_charged >= 30.0:
                     self._learned_capacity_ah = round(
                         (self._learned_capacity_ah * 0.5 + self._cycle_ah_charged * 0.5)
                         if self._learned_capacity_ah >= 20.0
@@ -219,9 +222,13 @@ class BatterySocTracker:
                     cap_ah, is_estimated = self.effective_capacity_ah(settings)
                 self._remaining_ah = cap_ah
                 self._cycle_ah_discharged = 0.0
+                self._cycle_ah_charged = 0.0
+                self._saw_empty_anchor = False
+                self._saw_full_anchor = True
             # Bottom-end anchor: reached user's Back-to-Grid voltage while discharging
             elif v_norm <= empty_v and battery_amps <= 0.0:
-                if self._cycle_ah_discharged >= 30.0:
+                # Only learn capacity on a genuine Full -> Empty swing (or first-ever deep discharge)
+                if (self._saw_full_anchor or self._learned_capacity_ah < 20.0) and self._cycle_ah_discharged >= 30.0:
                     est_cap = self._cycle_ah_discharged
                     self._learned_capacity_ah = round(
                         (self._learned_capacity_ah * 0.5 + est_cap * 0.5)
@@ -232,6 +239,9 @@ class BatterySocTracker:
                     cap_ah, is_estimated = self.effective_capacity_ah(settings)
                 self._remaining_ah = min(self._remaining_ah, cap_ah * 0.05)
                 self._cycle_ah_charged = 0.0
+                self._cycle_ah_discharged = 0.0
+                self._saw_full_anchor = False
+                self._saw_empty_anchor = True
 
         self._remaining_ah = max(0.0, min(cap_ah, self._remaining_ah))
         coulomb_soc = round((self._remaining_ah / cap_ah) * 100.0, 1) if cap_ah > 0 else 0.0
@@ -270,7 +280,7 @@ class BatterySocTracker:
                 if inverter_soc > 0
                 else _estimate_soc_from_voltage(battery_voltage, nominal_v)
             )
-            self._last_source_label = f"Voltage Estimate ({battery_voltage:.2f} V — wildly inaccurate)"
+            self._last_source_label = f"Inverter-Reported SOC ({battery_voltage:.2f} V)"
 
         patch: Optional[Dict[str, Any]] = None
         if now - self._last_persist_mono >= 60.0:

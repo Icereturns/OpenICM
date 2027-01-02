@@ -251,24 +251,32 @@ class VoltronicPI18Driver(InverterDriver):
                 for p_sn in info.pop("parallel_siblings", []):
                     sibling_candidates.append((p_sn, info))
                 found.append(info)
-        for p_sn, parent_info in sibling_candidates:
-            if p_sn not in seen:
-                seen.add(p_sn)
-                found.append({
-                    "serial_number": p_sn,
-                    "port": "parallel_bus",
-                    "transport": "parallel_bus",
-                    "rated_ac_w": parent_info.get("rated_ac_w", 0.0),
-                    "guessed_model": parent_info.get("guessed_model", ""),
-                    "via_parallel_bus": True,
-                })
+        if bool(self.hardware_cfg.get("single_usb_parallel", False)):
+            for p_sn, parent_info in sibling_candidates:
+                if p_sn not in seen:
+                    seen.add(p_sn)
+                    found.append({
+                        "serial_number": p_sn,
+                        "port": "parallel_bus",
+                        "transport": "parallel_bus",
+                        "rated_ac_w": parent_info.get("rated_ac_w", 0.0),
+                        "guessed_model": parent_info.get("guessed_model", ""),
+                        "via_parallel_bus": True,
+                    })
         return found
 
     def _rebind_by_serial(self) -> Dict[int, Tuple[str, str]]:
         found = self.discover_inverters()
-        discovered_map = {item["serial_number"]: (item["port"], item["transport"]) for item in found}
-        assignments = match_inverters_by_serial(self.hardware_cfg.get("inverters", []), discovered_map)
+        discovered_map = {
+            item["serial_number"]: (item["port"], item["transport"])
+            for item in found
+            if item.get("transport") != "parallel_bus"
+        }
+        inv_cfgs = [c for c in self.hardware_cfg.get("inverters", []) if c.get("transport") != "parallel_bus"]
+        assignments = match_inverters_by_serial(inv_cfgs, discovered_map)
         for conn in self.conns:
+            if conn.transport == "parallel_bus":
+                continue
             if conn.inv_id in assignments:
                 new_port, new_transport = assignments[conn.inv_id]
                 if new_port != conn.port or new_transport != conn.transport:

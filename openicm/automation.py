@@ -89,7 +89,10 @@ class AutomationEngine:
         ac_charge_amps: Optional[int] = None,
         reason: str = "Manual override",
     ) -> ManualOverride:
-        expires = datetime.now() + timedelta(minutes=max(1, duration_minutes))
+        settings = self.db.get_settings()
+        tz_name = str(settings.get("system", {}).get("timezone") or "auto")
+        now_local = resolve_local_now(tz_name)
+        expires = now_local + timedelta(minutes=max(1, duration_minutes))
         self.override = ManualOverride(
             output_mode=output_mode.upper(),
             charger_mode=charger_mode.upper(),
@@ -125,7 +128,12 @@ class AutomationEngine:
 
         # 1. Manual override takes top priority
         if self.override is not None:
-            if dt_local < self.override.expires_at:
+            exp = self.override.expires_at
+            cmp_now = dt_local
+            if (cmp_now.tzinfo is None) != (exp.tzinfo is None):
+                cmp_now = cmp_now.replace(tzinfo=None)
+                exp = exp.replace(tzinfo=None)
+            if cmp_now < exp:
                 return ControlDecision(
                     slot=slot,
                     slot_time=slot_time,
@@ -291,7 +299,7 @@ class AutomationEngine:
                 success=ok2,
             )
 
-            if decision.ac_charge_amps is not None and decision.charger_mode != "SOLAR_ONLY":
+            if decision.ac_charge_amps is not None and int(decision.ac_charge_amps) > 0 and decision.charger_mode != "SOLAR_ONLY":
                 ok3, msg3 = driver.set_max_ac_charge_amps(int(decision.ac_charge_amps), role=role_arg)
                 self.db.log_command(
                     command=f"SET_AC_AMPS_{decision.ac_charge_amps}",

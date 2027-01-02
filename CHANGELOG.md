@@ -1,5 +1,25 @@
 # OpenICM Changelog
 
+## v2.0.3 (2027-01-02)
+### Bug Fixes
+- **Manual Override HTTP 500 Fix:** Fixed `AutomationEngine.set_override()` to create timezone-aware expiry timestamps matching `resolve_local_now(tz_name)` so Dashboard manual override buttons (*Grid Only*, *Force Grid Charge*, *Force SBU*) never fail with `TypeError: offset-naive vs offset-aware datetime`.
+- **PI30MAX / 11 kW 4-Digit Charge Current Command Fix (`MUCHGC0080` / `MNCHGC0100`):** On `voltronic_pi30max` and high-power (`≥ 100 A`) models, send 4-digit `MUCHGC0080` / `MNCHGC0100` first instead of 3-digit `MUCHGC080` (which removable display MCUs can acknowledge yet ignore), keeping 3-digit first on standard 5 kW PI30 units.
+- **Auto-Hybrid Learned Capacity Runaway Fix:** Fixed `BatterySocTracker` so `_cycle_ah_charged` and `_cycle_ah_discharged` both reset at every Full or Empty anchor, and capacity is only updated on a genuine opposite-anchor swing — preventing partial multi-day cycles from stacking up.
+- **Opt-In Single-USB Parallel Mode:** Added a plain-English **`Single USB cable for parallel inverters (read other units via parallel bus)`** checkbox (off by default) in Settings → Inverter Fleet, and prevented `_rebind_by_serial()` from ever demoting a USB-configured inverter to `parallel_bus` on a momentary probe hiccup.
+- **BLE Multi-Pack Transient Cache Hold:** Increased BLE transient miss tolerance from 3 to 5 consecutive misses alongside the scaled hold window so 3-pack banks do not briefly flash `0% / 0A / 0mV`.
+
+### New Features & UI Improvements
+- **Global IANA Timezone Selector:** Populated Settings → Timezone with all official worldwide IANA timezones grouped by region (including India `Asia/Kolkata`, Ghana `Africa/Accra`, etc.), with both recommended **Auto** options grouped and bolded at the top.
+- **Output & Charger Priority in Live Inverter Parameter Controls:** Added **Output Source Priority (POP)** and **Charger Source Priority (PCP)** dropdowns synced live from `QPIRI` to the Inverters & Alarms parameter editor.
+- **Optional "Keep Inverter Default" Schedule Charge Amps:** Added a **Grid+Chg Amps** selector (`Keep Inverter Default` or `10 A–100 A`) to the 48-slot Schedule editor so OpenICM can switch `SBU ↔ GRID` without overwriting your inverter's preconfigured AC charge amps.
+- **Dynamic Inverter-Aware Action Buttons:** Action buttons down the **Inverters & Alarms** page now dynamically show the exact target name (`Reset Inverter 2 USB`, `Apply Parameters to Inverter 2`, `Send to Inverter 2`, `Target: Inverter 2`), and `Re-Scan & Bind All USB` is renamed to **`Reset All USBs`**.
+- **Raw Command Console Upgrades:** Shortened decoded header to **`Decoded Fields`**, added terminal-style **`↑` / `↓` command history + `Enter`** submission, added a clear explanation when targeting a `parallel_bus` inverter, and added **`ATE1` / `ATE0`** side-by-side in Caution / High-Impact Commands with explicit warnings.
+- **Guided Battery Voltage Calibration Wizard (Voltronic + Live BMS):** Added a **`Calibrate <Inv> Voltage`** wizard in the Raw Command Console for supported Voltronic/Axpert firmwares using live BMS voltage comparison, a `< 5 A` low-current guardrail, `BTA+01` / `BTA-01` nudges (stopping safely on `NAK`), and explicit `PSAVE` EEPROM commit.
+- **Complete `kWh` ↔ `Ah` Consistency:** Converted remaining `Ah`-only fields (Amber Coulomb/Learned Capacity input & tracked readout, BMS Bank/Pack remaining & capacity, and Settings BMS pack config) to respect the global `kWh` ↔ `Ah` Energy Unit switch.
+- **Clarity & Help Guide Polish:** Updated the Red SOC tile to **`Inverter-Reported SOC (Voltage or Inverter-Linked BMS)`** with clear guidance for inverter-wired BMS setups, clarified the Settings BMS checkbox to **`Use BMS Bank for Dashboard Battery info (Voltage, Amps & Watts)`**, harmonized Tailscale onboarding steps & **`Tailscale Sign-Up / Admin ↗`** button, and refreshed the Built-in Help Guide.
+
+---
+
 ## v2.0.2 (2027-01-01)
 ### New Features & Improvements
 - **Harmonized KPI Breathing & Global `kWh` ↔ `Ah` Energy Unit Switch:**

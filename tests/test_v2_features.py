@@ -366,3 +366,64 @@ def test_v202_pi30_parallel_bus_transport_skips_usb_open():
     conn.open()
     assert conn._ser is None
     assert conn._hid_fd is None
+
+
+def test_v203_manual_override_timezone_aware_no_500(tmp_path: Path):
+    from openicm.automation import AutomationEngine
+
+    db = Database(tmp_path / "ov_tz.db")
+    db.update_settings({"system": {"timezone": "Europe/London"}})
+    eng = AutomationEngine(db)
+    ov = eng.set_override("GRID", "SOLAR_ONLY", duration_minutes=60, reason="Test TZ override")
+    assert ov.expires_at.tzinfo is not None
+
+    dec = eng.evaluate(None)
+    assert dec.source == "override"
+    assert dec.output_mode == "GRID"
+    assert dec.charger_mode == "SOLAR_ONLY"
+
+
+def test_v203_learned_capacity_does_not_runaway_on_partial_days():
+    tracker = BatterySocTracker()
+    settings = {
+        "system": {"battery_nominal_v": 48},
+        "bms": {"soc_mode": "coulomb", "coulomb_auto_hybrid": True, "coulomb_capacity_ah": 725.0},
+    }
+    t = 1000.0
+    # Seed at full anchor first
+    tracker.update(settings, 55.2, 1.0, 100.0, None, now_mono=t, back_to_battery_v=55.0, back_to_grid_v=48.0)
+    # Simulate 5 partial days: discharge 250 Ah (never hits empty 48V), recharge 250 Ah to full 55.2V
+    for _day in range(5):
+        for _ in range(5):
+            t += 180.0
+            tracker.update(settings, 52.5, -100.0, 70.0, None, now_mono=t, back_to_battery_v=55.0, back_to_grid_v=48.0)
+        for _ in range(5):
+            t += 180.0
+            tracker.update(settings, 53.5, 100.0, 95.0, None, now_mono=t, back_to_battery_v=55.0, back_to_grid_v=48.0)
+        t += 60.0
+        tracker.update(settings, 55.2, 1.0, 100.0, None, now_mono=t, back_to_battery_v=55.0, back_to_grid_v=48.0)
+    # Must NOT have accumulated partial days into a runaway learned capacity!
+    assert tracker._learned_capacity_ah == 0.0
+    assert tracker._cycle_ah_charged == 0.0
+
+
+def test_v203_pi30max_prefers_4digit_muchgc_and_parallel_raw_msg():
+    from openicm.drivers.voltronic_pi30 import VoltronicPI30Driver
+
+    drv = VoltronicPI30Driver({
+        "driver": "voltronic_pi30max",
+        "single_usb_parallel": False,
+        "inverters": [
+            {"id": 1, "name": "Inv 1", "port": "/dev/ttyUSB0", "transport": "serial"},
+            {"id": 2, "name": "Inv 2", "port": "parallel_bus", "transport": "parallel_bus"},
+        ],
+    })
+    sent = []
+    drv._broadcast = lambda cmd, inv_id=None, role=None: (sent.append(cmd) or True, "ACK")
+    ok, msg = drv.set_max_ac_charge_amps(80, inverter_id=1)
+    assert ok is True
+    assert sent[0] == "MUCHGC0080"
+
+    ok_raw, msg_raw = drv.send_raw_command("QID", inverter_id=2)
+    assert ok_raw is False
+    assert "Parallel Bus" in msg_raw

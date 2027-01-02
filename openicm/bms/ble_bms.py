@@ -822,7 +822,7 @@ class BluetoothBMSDriver(BMSDriver):
             hold_window_sec = max(180.0, self.poll_interval_sec * 3.5)
             if (
                 self._cached_tel is not None
-                and self._consecutive_failures <= 3
+                and self._consecutive_failures <= 5
                 and (now - self._last_success_mono) < hold_window_sec
             ):
                 return self._cached_tel
